@@ -50,8 +50,8 @@ async def stream_openrouter(
     headers = {
         "Authorization": f"Bearer {key}",
         "Content-Type": "application/json",
-        "HTTP-Referer": "https://github.com/transcriptlab",
-        "X-Title": "TranscriptLab",
+        "HTTP-Referer": "https://github.com/amnitech/saidwhat",
+        "X-Title": "saidwhat",
     }
 
     try:

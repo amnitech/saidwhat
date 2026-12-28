@@ -1,21 +1,45 @@
-# TranscriptLab
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/banner-dark.svg">
+  <img alt="A wolf drawn with a single line that turns into two voices, then into text" src=".github/assets/banner-light.svg">
+</picture>
 
-**Local audio/video transcription with speaker detection, plus AI analysis patterns — in French or English.**
+# saidwhat
 
-Drop a recording into a web dashboard, get a timestamped transcript with speakers labelled, then run reusable analysis "patterns" on it (meeting summary, action items, user pain points, competitive teardown…), optionally framed by a profile describing who you are and what you're building. Inspired by [Fabric](https://github.com/danielmiessler/fabric).
+**Who said what, and what to do about it. Transcribed on your own machine.**
 
-> 🇫🇷 L'interface est disponible en français et en anglais (bouton FR | EN en haut à droite). Le document de conception détaillé est en français : [DESIGN.md](DESIGN.md).
+[![MIT](https://img.shields.io/badge/license-MIT-141414)](LICENSE)
 
-## Features
+Drop in a recording of a meeting or an interview. You get the text with each speaker named, then an analysis you choose: summary, action items, what the customer is really struggling with. In French or English.
 
-- **Transcription on your own GPU** with [WhisperX](https://github.com/m-bain/whisperX) (`large-v3`), word-level alignment, and SRT/TXT/JSON exports. Falls back to [faster-whisper](https://github.com/SYSTRAN/faster-whisper) when WhisperX isn't installed.
-- **French, English, or auto-detect**, chosen per upload.
-- **Speaker diarization** via [pyannote](https://huggingface.co/pyannote/speaker-diarization-3.1), with renaming (`SPEAKER_00` → `Alice`) propagated to every export.
-- **Analysis patterns**: Markdown system prompts + YAML metadata in `patterns/`, streamed live into the UI. Answers come back in the transcript's language.
-- **Profiles**: YAML files in `profiles/` that give strategic patterns your context (identity, vision, default angle). Create them from the UI.
-- **Job history** persisted on disk; every analysis run is kept.
-- **Queue**: one GPU transcription at a time; further uploads wait with a `queued` status.
-- **Bilingual dashboard** (FR/EN), single HTML file, no build step.
+![The saidwhat dashboard: the transcript on the left with each speaker named, the analysis on the right](.github/assets/dashboard.png)
+
+<sub>The real interface, showing the fictional interview from <code>fixtures/</code>. The analysis was written by Claude with the <code>user_pain_extraction</code> pattern.</sub>
+
+- **The audio stays with you.** Transcription and speaker detection run on your GPU, with [WhisperX](https://github.com/m-bain/whisperX) and [pyannote](https://huggingface.co/pyannote/speaker-diarization-3.1).
+- **You choose where the analysis runs.** On your machine with [Ollama](https://ollama.com), or through [OpenRouter](https://openrouter.ai), in which case the transcript text is sent there.
+- **An analysis is a text file.** Write your own in Markdown and drop it in a folder, an idea borrowed from [Fabric](https://github.com/danielmiessler/fabric).
+- **It answers with your context.** A profile says who you are and what you are building, and the analysis takes it into account.
+- **Everything can be exported**: TXT, SRT subtitles, JSON.
+
+> En français : l'interface est bilingue (bouton FR | EN), et le [document de conception](DESIGN.md) est en français.
+
+## Quick start (Docker)
+
+```bash
+# 1. One-time: let Docker use the GPU
+sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker
+docker run --rm --gpus all nvidia/cuda:12.6.0-base-ubuntu22.04 nvidia-smi   # sanity check
+
+# 2. Get the code and configure secrets
+git clone https://github.com/amnitech/saidwhat.git
+cd saidwhat
+cp .env.example .env        # then edit .env: HF_TOKEN=..., OPENROUTER_API_KEY=...
+
+# 3. Run
+docker compose up --build
+```
+
+Open **http://127.0.0.1:8501**. The first transcription downloads about 4 GB of models into the `model-cache` Docker volume, so it is slow once and fast afterwards.
 
 ## How it works
 
@@ -37,29 +61,11 @@ OpenRouter (Claude & others)  or  local Ollama ─► streamed to the UI (SSE)
 ## Requirements
 
 - Linux with an **NVIDIA GPU** and a recent driver (8 GB+ of VRAM recommended for `large-v3`; smaller models work with less, set in `config.yaml`).
-- **Docker** Engine 20.10+ with the Compose v2 plugin and the **NVIDIA Container Toolkit** — or Python 3.10+ and `ffmpeg` to run without Docker.
+- **Docker** Engine 20.10+ with the Compose v2 plugin and the **NVIDIA Container Toolkit**, or Python 3.10+ and `ffmpeg` to run without Docker.
 - A **Hugging Face token** for speaker diarization. Accept the model terms first:
   [speaker-diarization-3.1](https://huggingface.co/pyannote/speaker-diarization-3.1) and
   [segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0). Without it, transcription still works but speakers aren't detected.
 - For AI analysis: an **[OpenRouter](https://openrouter.ai/keys) API key** and/or a local **[Ollama](https://ollama.com)** (see [Analysis providers](#analysis-providers)).
-
-## Quick start (Docker)
-
-```bash
-# 1. One-time: let Docker use the GPU
-sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker
-docker run --rm --gpus all nvidia/cuda:12.6.0-base-ubuntu22.04 nvidia-smi   # sanity check
-
-# 2. Get the code and configure secrets
-git clone https://github.com/amnitech/TranscriptLab-public.git
-cd TranscriptLab-public
-cp .env.example .env        # then edit .env: HF_TOKEN=..., OPENROUTER_API_KEY=...
-
-# 3. Run
-docker compose up --build
-```
-
-Open **http://127.0.0.1:8501**. The first transcription downloads about 4 GB of models into the `model-cache` Docker volume, so it is slow once and fast afterwards.
 
 ## Run without Docker
 
@@ -85,7 +91,7 @@ Each pattern declares its provider in `patterns/<name>/pattern.yaml`:
 - If OpenRouter fails, OpenRouter patterns fall back to Ollama.
 - **Ollama patterns have no fallback.** If you don't run Ollama, set `provider: openrouter` (or `auto`, which uses `ai.default_provider` from `config.yaml`) in those three `pattern.yaml` files.
 - **Ollama options:**
-  - *On the host*: works out of the box without Docker (`http://localhost:11434`). From Docker, the container reaches the host at `http://host.docker.internal:11434`; on Linux, Ollama must listen beyond 127.0.0.1 (e.g. `OLLAMA_HOST=0.0.0.0` — firewall it).
+  - *On the host*: works out of the box without Docker (`http://localhost:11434`). From Docker, the container reaches the host at `http://host.docker.internal:11434`; on Linux, Ollama must listen beyond 127.0.0.1 (e.g. `OLLAMA_HOST=0.0.0.0`, firewall it).
   - *Bundled container*: set `OLLAMA_URL=http://ollama:11434` in `.env`, then
     `docker compose --profile ollama up --build` and `docker compose exec ollama ollama pull magistral`.
 
@@ -133,7 +139,7 @@ The dashboard is a thin client over a small FastAPI API (interactive docs at `/d
 
 ## Security
 
-TranscriptLab has **no authentication**. Docker Compose publishes it on `127.0.0.1` only. Don't expose it on a network without putting an authenticating reverse proxy in front: anyone who can reach it can upload files and spend your OpenRouter credit.
+saidwhat has **no authentication**. Docker Compose publishes it on `127.0.0.1` only. Don't expose it on a network without putting an authenticating reverse proxy in front: anyone who can reach it can upload files and spend your OpenRouter credit.
 
 ## Development
 
@@ -162,4 +168,4 @@ DESIGN.md       design document (French)
 
 ## License
 
-No license has been chosen yet, so all rights are reserved by default. Open an issue if you'd like to use or contribute to the project.
+[MIT](LICENSE). Built by [Pierre Lanoy](https://amnitech.xyz). The models have their own terms: accept those of pyannote on Hugging Face before use.

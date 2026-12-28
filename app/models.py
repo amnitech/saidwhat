@@ -1,4 +1,4 @@
-"""Pydantic models for TranscriptLab API."""
+"""Pydantic models for saidwhat API."""
 from __future__ import annotations
 
 from datetime import datetime

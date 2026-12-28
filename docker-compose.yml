@@ -2,7 +2,7 @@
 #               docker compose up --build   ->  http://127.0.0.1:8501
 # Requires an NVIDIA GPU + NVIDIA Container Toolkit on the host.
 services:
-  transcriptlab:
+  saidwhat:
     build: .
     restart: unless-stopped
     ports:

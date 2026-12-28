@@ -1,4 +1,4 @@
-"""FastAPI application — TranscriptLab MVP backend.
+"""FastAPI application — saidwhat MVP backend.
 
 Routes: upload, jobs, SSE streaming, analysis, patterns, profiles, config, downloads.
 Serves the static dashboard at /.
@@ -37,7 +37,7 @@ from app.transcriber import AUDIO_EXTS, SUPPORTED_LANGUAGES, VIDEO_EXTS, resolve
 
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="TranscriptLab")
+app = FastAPI(title="saidwhat")
 
 app.add_middleware(
     CORSMiddleware,

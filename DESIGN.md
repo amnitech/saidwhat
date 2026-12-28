@@ -1,10 +1,10 @@
-# TranscriptLab — Design Document
+# saidwhat — Design Document
 
 ## Vision
 
 Un outil local, privé et user-friendly pour transcrire de l'audio/vidéo et en extraire de l'intelligence via des patterns AI — inspiré de [Fabric](https://github.com/danielmiessler/fabric) par Daniel Miessler.
 
-**Philosophie** : L'IA a un problème d'intégration, pas de capacité. TranscriptLab rend l'analyse de contenu audio aussi simple qu'un drag & drop.
+**Philosophie** : L'IA a un problème d'intégration, pas de capacité. saidwhat rend l'analyse de contenu audio aussi simple qu'un drag & drop.
 
 ---
 
@@ -24,7 +24,7 @@ Un outil local, privé et user-friendly pour transcrire de l'audio/vidéo et en 
 ## Architecture
 
 ```
-TranscriptLab/
+saidwhat/
 │
 ├── app/
 │   ├── main.py              # FastAPI — routes API + sert le frontend

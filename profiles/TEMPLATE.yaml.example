@@ -1,4 +1,4 @@
-# Template de profil TranscriptLab
+# Template de profil saidwhat
 # Pour créer un profil manuellement :
 #   cp TEMPLATE.yaml.example mon-profil.yaml
 # puis éditer les champs ci-dessous. Le nom de fichier (slug) sert d'identifiant :
@@ -9,7 +9,7 @@ name: Nom affiché du profil
 
 # Courte description (1-2 phrases) — affichée en légende du select
 description: >
-  Qui est cet utilisateur, dans quel contexte il utilise TranscriptLab.
+  Qui est cet utilisateur, dans quel contexte il utilise saidwhat.
 
 # Identité — « je suis » — situe l'utilisateur dans son métier et son expérience.
 identity: |
@@ -31,7 +31,7 @@ default_angle: |
   3. Les [décisions/questions] à trancher.
 
 # Documents de référence (optionnel) — injectés dans le prompt comme contexte.
-# path : chemin relatif au repo TranscriptLab (ex: DESIGN.md) ou absolu.
+# path : chemin relatif au repo saidwhat (ex: DESIGN.md) ou absolu.
 reference_docs: []
 #  - path: DESIGN.md
 #    label: Design doc du projet
