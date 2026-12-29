@@ -118,6 +118,15 @@ header .subtitle { color: var(--text2); font-size: 13px; }
 .analysis-history select { flex: 1; min-width: 0; }
 .analysis-history .btn-sm { padding: 4px 10px; font-size: 12px; }
 
+.recorder { margin: 0 12px 14px; font-size: 13px; }
+.recorder [hidden] { display: none; }
+.recorder .btn { width: 100%; margin-bottom: 6px; }
+.recorder label { display: block; margin: 8px 0; }
+.recorder meter { display: block; width: 100%; height: 10px; }
+.recorder meter::-webkit-meter-bar { background: var(--bg3); border: 0; height: 10px; }
+.recorder p { color: var(--text2); line-height: 1.4; white-space: pre-line; }
+.recorder a { display: block; color: var(--text); margin: 4px 0; }
+.rec-time { margin: 4px 0; }
 .speaker-panel { padding: 12px 16px; background: var(--bg2); border-bottom: 1px solid var(--border); }
 .speaker-panel h3 { font-size: 13px; margin-bottom: 8px; color: var(--text2); text-transform: uppercase; letter-spacing: .5px; }
 
@@ -256,6 +265,23 @@ header .subtitle { color: var(--text2); font-size: 13px; }
       <div class="icon">&#128196;</div>
       <p data-i18n-html="upload.zone"><strong>Glisser un fichier</strong><br>audio ou vidéo</p>
       <input type="file" id="fileInput" accept=".mp3,.m4a,.wav,.flac,.ogg,.opus,.wma,.aac,.mp4,.mkv,.avi,.mov,.webm,.wmv,.flv,.ts">
+    </div>
+    <div class="recorder" id="recorder">
+      <div id="recIdle">
+        <button type="button" class="btn" id="recCall" data-i18n="rec.call">Enregistrer un appel</button>
+        <button type="button" class="btn btn-outline" id="recMic" data-i18n="rec.mic">Micro seul</button>
+      </div>
+      <div id="recLive" hidden>
+        <div class="rec-time"><strong id="recTime" role="timer">0:00</strong> <span data-i18n="rec.running">Enregistrement en cours</span></div>
+        <label id="recPcRow"><span data-i18n="rec.others">Son du PC, les autres</span><meter id="recPcLevel" max="1" value="0"></meter></label>
+        <label><span data-i18n="rec.me">Micro, toi</span><meter id="recMicLevel" max="1" value="0"></meter></label>
+        <button type="button" class="btn" id="recStop" data-i18n="rec.stop">Arrêter et transcrire</button>
+      </div>
+      <div id="recKept" hidden>
+        <button type="button" class="btn" id="recRetry" data-i18n="rec.retry">Renvoyer</button>
+        <div id="recFiles"></div>
+      </div>
+      <p id="recNote" role="status" data-i18n="rec.hint"></p>
     </div>
     <div style="margin:0 12px 8px;font-size:13px">
       <label style="display:flex;align-items:center;gap:.5rem;margin-bottom:.4rem">
@@ -411,6 +437,25 @@ const I18N = {
     'audioLang.auto': 'Détection auto',
     'diarize.label': 'Détecter les locuteurs',
     'speakers.expected': 'Nombre attendu :',
+    'rec.call': 'Enregistrer un appel',
+    'rec.mic': 'Micro seul',
+    'rec.running': 'Enregistrement en cours',
+    'rec.others': 'Son du PC, les autres',
+    'rec.me': 'Micro, toi',
+    'rec.stop': 'Arrêter et transcrire',
+    'rec.retry': 'Renvoyer',
+    'rec.keep': 'Garder {name}',
+    'rec.hint': "Préviens les participants et mets un casque. Dans la fenêtre du navigateur, choisis l'écran entier et active le partage du son.",
+    'rec.live': "Garde cette page ouverte : l'enregistrement est envoyé à la fin.",
+    'rec.sending': 'Envoi en cours...',
+    'rec.noAudio': "Le son du PC n'a pas été partagé. Recommence en activant le son dans la fenêtre de partage. Firefox et Safari ne le proposent pas : utilise Chrome ou Edge.",
+    'rec.unsupported': 'Ce navigateur ne sait pas enregistrer ici. Utilise Chrome ou Edge, à cette adresse : http://localhost:8501',
+    'rec.denied': 'Partage ou micro refusé. Rien n\'est enregistré.',
+    'rec.noMic': 'Aucun micro trouvé.',
+    'rec.silentPc': "Aucun son du PC depuis 10 secondes.",
+    'rec.silentMic': 'Aucun son du micro depuis 10 secondes.',
+    'rec.cut': "L'enregistrement s'est interrompu tout seul : la fin de l'appel manque.",
+    'rec.failed': "L'envoi a échoué : {msg}. L'enregistrement est encore dans cette page : renvoie-le, ou garde les fichiers.",
     'speakers.auto': 'auto',
     'jobs.header': 'Jobs',
     'job.deleteTitle': 'Supprimer ce job',
@@ -501,6 +546,25 @@ const I18N = {
     'audioLang.auto': 'Auto-detect',
     'diarize.label': 'Detect speakers',
     'speakers.expected': 'Expected count:',
+    'rec.call': 'Record a call',
+    'rec.mic': 'Microphone only',
+    'rec.running': 'Recording',
+    'rec.others': 'Computer sound, the others',
+    'rec.me': 'Microphone, you',
+    'rec.stop': 'Stop and transcribe',
+    'rec.retry': 'Send again',
+    'rec.keep': 'Keep {name}',
+    'rec.hint': 'Tell the participants and wear a headset. In the browser window, pick the entire screen and turn on audio sharing.',
+    'rec.live': 'Keep this page open: the recording is sent at the end.',
+    'rec.sending': 'Sending...',
+    'rec.noAudio': 'The computer sound was not shared. Try again with audio turned on in the sharing window. Firefox and Safari do not offer it: use Chrome or Edge.',
+    'rec.unsupported': 'This browser cannot record here. Use Chrome or Edge, at this address: http://localhost:8501',
+    'rec.denied': 'Sharing or microphone refused. Nothing is being recorded.',
+    'rec.noMic': 'No microphone found.',
+    'rec.silentPc': 'No computer sound for 10 seconds.',
+    'rec.silentMic': 'No microphone sound for 10 seconds.',
+    'rec.cut': 'The recording stopped by itself: the end of the call is missing.',
+    'rec.failed': 'Sending failed: {msg}. The recording is still in this page: send it again, or keep the files.',
     'speakers.auto': 'auto',
     'jobs.header': 'Jobs',
     'job.deleteTitle': 'Delete this job',
@@ -800,22 +864,159 @@ uploadZone.addEventListener('drop', e => {
 fileInput.addEventListener('change', () => { if (fileInput.files.length) uploadFile(fileInput.files[0]); });
 
 async function uploadFile(file) {
+  try { await sendAudio(file); }
+  catch (e) { alert(t('err.prefix', { msg: e.message })); }
+}
+
+// mic: the second track of a recorded call, if any.
+async function sendAudio(file, mic) {
   const before = selection;  // the user may open something else during a long import
   const fd = new FormData();
   fd.append('file', file);
+  if (mic) fd.append('mic', mic);
   const diarize = document.getElementById('diarizeToggle').checked;
-  const hint = document.getElementById('speakerHint').value;
+  let hint = document.getElementById('speakerHint').value;
+  if (hint && mic) hint = Math.max(1, hint - 1);  // you are on your own track
   const language = document.getElementById('languageSelect').value;
   let url = '/api/upload?diarize=' + diarize + '&language=' + encodeURIComponent(language);
   if (hint) url += '&min_speakers=' + hint + '&max_speakers=' + hint;
-  try {
-    const res = await fetch(url, { method: 'POST', body: fd });
-    if (!res.ok) { const e = await res.json(); alert(e.detail || t('err.upload')); return; }
-    const data = await res.json();
-    state.jobs[data.job_id] = { id: data.job_id, filename: data.filename, status: data.status, analyses: [] };
-    if (before === selection) selectJob(data.job_id); else renderJobList();
-  } catch (e) { alert(t('err.prefix', { msg: e.message })); }
+  const res = await fetch(url, { method: 'POST', body: fd });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || t('err.upload'));
+  state.jobs[data.job_id] = { id: data.job_id, filename: data.filename, status: data.status, analyses: [] };
+  if (before === selection) selectJob(data.job_id); else renderJobList();
 }
+
+// --- Recorder: the computer and the microphone, on two tracks ---
+let recording = null;   // running
+let stopping = false;   // stopped, files not ready yet
+let unsent = null;      // [call, mic] kept in memory until the server has them
+
+function recNote(key, params) {
+  $('#recNote').textContent = t(key, params);
+  $('#recNote').dataset.i18n = params ? '' : key;
+  if (params) delete $('#recNote').dataset.i18n;
+}
+function recShow(which) {
+  for (const id of ['recIdle', 'recLive', 'recKept']) $('#' + id).hidden = id !== which;
+}
+
+async function startRecording(withCall) {
+  const media = navigator.mediaDevices, streams = [];
+  if (!media || !window.MediaRecorder || (withCall && !media.getDisplayMedia)) { recNote('rec.unsupported'); return; }
+  $('#recCall').disabled = $('#recMic').disabled = true;
+  try {
+    if (withCall) {
+      // Browsers only give the computer sound along with a picture. The picture is not recorded.
+      const screen = await media.getDisplayMedia({
+        video: { frameRate: 1 }, systemAudio: 'include',
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      });
+      streams.push(screen);
+      screen.getTracks().forEach(tr => tr.addEventListener('ended', () => stopRecording()));
+      if (!screen.getAudioTracks().length) { const e = new Error(); e.key = 'rec.noAudio'; throw e; }
+    }
+    const mic = await media.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    streams.push(mic);
+    mic.getTracks().forEach(tr => tr.addEventListener('ended', () => stopRecording()));
+    const ctx = new AudioContext();
+    await ctx.resume();
+    // Sharing may have been stopped while the microphone was being allowed.
+    if (streams.some(st => st.getAudioTracks()[0].readyState !== 'live')) { ctx.close(); const e = new Error(); e.key = 'rec.denied'; throw e; }
+    const mimeType = ['audio/webm;codecs=opus', 'audio/mp4'].find(m => MediaRecorder.isTypeSupported(m));
+    const tracks = streams.map((stream, i) => {
+      // Both tracks go through the same audio clock: they stay aligned, and a
+      // computer that plays nothing gives silence instead of a hole.
+      const node = ctx.createAnalyser(), out = ctx.createMediaStreamDestination(), parts = [];
+      ctx.createMediaStreamSource(new MediaStream(stream.getAudioTracks())).connect(node).connect(out);
+      const rec = new MediaRecorder(out.stream, { mimeType, audioBitsPerSecond: 64000 });
+      rec.ondataavailable = e => { if (e.data.size) parts.push(e.data); };
+      const pc = withCall && i === 0;
+      return { rec, node, parts, meter: $(pc ? '#recPcLevel' : '#recMicLevel'), silentKey: pc ? 'rec.silentPc' : 'rec.silentMic', heard: Date.now() };
+    });
+    const began = new Date();
+    recording = { ctx, streams, tracks, began, ext: mimeType.startsWith('audio/mp4') ? 'mp4' : 'webm' };
+    tracks.forEach(tr => tr.rec.start(1000));
+    // A recorder that stops by itself has lost the rest: say so, keep what exists.
+    tracks.forEach(tr => { tr.rec.onerror = tr.rec.onstop = () => stopRecording(true); });
+    recording.timer = setInterval(watchRecording, 200);
+    $('#recPcRow').hidden = !withCall;
+    recShow('recLive');
+    recNote('rec.live');
+  } catch (e) {
+    streams.forEach(st => st.getTracks().forEach(tr => tr.stop()));
+    recording = null;
+    if (e.key) recNote(e.key);
+    else if (e.name === 'NotAllowedError') recNote('rec.denied');
+    else if (e.name === 'NotFoundError') recNote('rec.noMic');
+    else recNote('err.prefix', { msg: e.message || e.name });
+  } finally {
+    $('#recCall').disabled = $('#recMic').disabled = false;
+  }
+}
+
+function watchRecording() {
+  const s = Math.floor((Date.now() - recording.began) / 1000), buf = new Float32Array(2048);
+  $('#recTime').textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  let note = 'rec.live';
+  for (const tr of recording.tracks) {
+    tr.node.getFloatTimeDomainData(buf);
+    const level = buf.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+    tr.meter.value = Math.min(1, level * 1.6);
+    if (level > 0.005) tr.heard = Date.now();
+    else if (Date.now() - tr.heard > 10000) note = tr.silentKey;
+  }
+  if ($('#recNote').dataset.i18n !== note) recNote(note);
+}
+
+async function stopRecording(cut = false) {
+  if (!recording) return;
+  const r = recording;
+  recording = null;
+  stopping = true;
+  clearInterval(r.timer);
+  await Promise.all(r.tracks.map(tr => new Promise(ok => {
+    tr.rec.onerror = null;
+    if (tr.rec.state === 'inactive') { ok(); return; }
+    tr.rec.onstop = ok;
+    tr.rec.stop();
+  })));
+  r.streams.forEach(st => st.getTracks().forEach(tr => tr.stop()));
+  r.ctx.close();
+  const two = n => String(n).padStart(2, '0'), d = r.began;
+  const stamp = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}h${two(d.getMinutes())}`;
+  const names = r.tracks.length > 1 ? [`Appel ${stamp}`, `Appel ${stamp} micro`] : [`Micro ${stamp}`];
+  unsent = r.tracks.map((tr, i) => new File(tr.parts, `${names[i]}.${r.ext}`, { type: tr.rec.mimeType }));
+  stopping = false;
+  await sendRecording();
+  if (cut && !unsent) recNote('rec.cut');
+}
+
+async function sendRecording() {
+  recShow('');
+  recNote('rec.sending');
+  try {
+    await sendAudio(...unsent);
+    unsent = null;
+    recShow('recIdle');
+    recNote('rec.hint');
+  } catch (e) {
+    $('#recFiles').replaceChildren(...unsent.map(f => {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(f);
+      a.download = f.name;
+      a.textContent = t('rec.keep', { name: f.name });
+      return a;
+    }));
+    recShow('recKept');
+    recNote('rec.failed', { msg: e.message });
+  }
+}
+$('#recCall').addEventListener('click', () => startRecording(true));
+$('#recMic').addEventListener('click', () => startRecording(false));
+$('#recStop').addEventListener('click', () => stopRecording());
+$('#recRetry').addEventListener('click', sendRecording);
+addEventListener('beforeunload', e => { if (recording || stopping || unsent) e.preventDefault(); });
 
 // --- SSE ---
 function connectSSE(jobId) {

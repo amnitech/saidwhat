@@ -37,6 +37,7 @@ class Job(BaseModel):
     created_at: datetime = Field(default_factory=datetime.now)
     file_type: str = ""
     file_path: str = ""
+    mic_path: str = ""  # second track of a recorded call: the person at the screen
     duration_s: float = 0.0
     transcript_path: str = ""
     srt_path: str = ""

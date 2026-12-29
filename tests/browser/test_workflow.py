@@ -36,12 +36,13 @@ def page(browser, project, monkeypatch):
     thread.start()
     while not server.started:
         time.sleep(0.02)
-    pg = browser.new_page(locale="en-US")
+    context = browser.new_context(locale="en-US")
+    pg = context.new_page()
     errors = []
     pg.on("pageerror", lambda e: errors.append(str(e)))
     pg.goto(f"http://127.0.0.1:{port}")
     yield pg
-    pg.close()
+    context.close()
     server.should_exit = True
     thread.join(10)
     jobs.clear()

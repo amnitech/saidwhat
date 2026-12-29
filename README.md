@@ -9,7 +9,7 @@
 
 [![MIT](https://img.shields.io/badge/license-MIT-141414)](LICENSE)
 
-Drop in a recording of a meeting or an interview. You get the text with each speaker named, then an analysis you choose: summary, action items, what the customer is really struggling with. In French or English.
+Record a call from your browser, or drop in a recording of a meeting or an interview. You get the text with each speaker named, then an analysis you choose: summary, action items, what the customer is really struggling with. In French or English.
 
 ![The saidwhat dashboard: the transcript on the left with each speaker named, the analysis on the right](.github/assets/dashboard.png)
 
@@ -23,7 +23,7 @@ Drop in a recording of a meeting or an interview. You get the text with each spe
 
 > En français : l'interface est bilingue (bouton FR | EN), et le [document de conception](DESIGN.md) est en français.
 
-> **Being rebuilt.** The recorder, a correction screen that learns your names and your jargon, and newer speech models are on their way. What is here today works, and is tested.
+> **Being rebuilt.** A correction screen that learns your names and your jargon, and newer speech models are on their way. What is here today works, and is tested.
 
 ## Quick start (Docker)
 
@@ -42,6 +42,15 @@ docker compose up --build
 ```
 
 Open **http://127.0.0.1:8501**. The first transcription downloads about 4 GB of models into the `model-cache` Docker volume, so it is slow once and fast afterwards.
+
+## Record a call
+
+Click **Record a call**, share your **entire screen with its audio**, and talk. saidwhat keeps two tracks: the computer (the others) and your microphone (you), so it knows what you said without guessing. The picture is not recorded.
+
+- Works in **Chrome and Edge on a computer**. Firefox and Safari don't share the computer's sound: use *Microphone only* there.
+- **Wear a headset**, or your microphone hears the others too. Repeated passages are removed, and the transcript says so.
+- Keep the page open: the recording is sent when you stop. **Tell the participants** they are being recorded.
+- Open the app at `http://localhost:8501`: browsers refuse the microphone on a plain `http://` network address.
 
 ## How it works
 
@@ -130,7 +139,7 @@ The dashboard is a thin client over a small FastAPI API (interactive docs at `/d
 
 | Method & path | Purpose |
 |---|---|
-| `POST /api/upload?language=fr\|en\|auto&diarize=true&min_speakers=&max_speakers=` | Upload a file (multipart `file`, max 2 GB) and start transcription |
+| `POST /api/upload?language=fr\|en\|auto&diarize=true&min_speakers=&max_speakers=` | Upload a file (multipart `file`, plus an optional `mic` track, max 2 GB) and start transcription |
 | `GET /api/jobs`, `GET /api/jobs/{id}`, `DELETE /api/jobs/{id}` | List, inspect, delete jobs (`?delete_files=true&delete_audio=true` also erases the transcript, the analyses and the imported audio) |
 | `GET /api/jobs/{id}/stream` | Server-sent events: status, progress, analysis chunks |
 | `PATCH /api/jobs/{id}/speakers` | Rename speakers (`{"SPEAKER_00": "Alice"}`) |
