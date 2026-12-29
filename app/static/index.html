@@ -783,6 +783,9 @@ async function submitNewProfile(e) {
   }
 }
 
+// Counts the selections: see selectJob().
+let selection = 0;
+
 // --- Upload ---
 const uploadZone = $('#uploadZone');
 const fileInput = $('#fileInput');
@@ -797,6 +800,7 @@ uploadZone.addEventListener('drop', e => {
 fileInput.addEventListener('change', () => { if (fileInput.files.length) uploadFile(fileInput.files[0]); });
 
 async function uploadFile(file) {
+  const before = selection;  // the user may open something else during a long import
   const fd = new FormData();
   fd.append('file', file);
   const diarize = document.getElementById('diarizeToggle').checked;
@@ -809,7 +813,7 @@ async function uploadFile(file) {
     if (!res.ok) { const e = await res.json(); alert(e.detail || t('err.upload')); return; }
     const data = await res.json();
     state.jobs[data.job_id] = { id: data.job_id, filename: data.filename, status: data.status, analyses: [] };
-    selectJob(data.job_id);
+    if (before === selection) selectJob(data.job_id); else renderJobList();
   } catch (e) { alert(t('err.prefix', { msg: e.message })); }
 }
 
@@ -865,7 +869,8 @@ async function refreshJob(jobId) {
   if (state.activeJob === jobId) return selectJob(jobId);
   try {
     const res = await fetch(`/api/jobs/${jobId}`);
-    if (res.ok && state.jobs[jobId]) state.jobs[jobId] = await res.json();
+    const fresh = await res.json();
+    if (res.ok && state.jobs[jobId]) state.jobs[jobId] = fresh;
   } catch (e) { console.error(e); }
   renderJobList();
 }
@@ -930,9 +935,11 @@ $('#deleteForm').addEventListener('submit', async (e) => {
     const res = await fetch(`/api/jobs/${jobId}?delete_files=true&delete_audio=${$('#deleteAudio').checked}`, { method: 'DELETE' });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) { alert(body.detail || t('err.deleteFailed')); return; }
-    if (body.failed && body.failed.length) alert(t('err.deletePartial', { files: body.failed.join('\n') }));
+    const left = [...(body.failed || []), ...(body.kept || [])];
+    if (left.length) alert(t('err.deletePartial', { files: left.join('\n') }));
     delete state.jobs[jobId];
     if (state.activeJob === jobId) {
+      selection++;  // answers still on their way are for a deleted recording
       state.activeJob = null;
       clearJobView();
       $('#welcomeState').style.display = '';
@@ -955,6 +962,7 @@ function clearJobView() {
   $('#analysisMeta').textContent = '';
   $('#analysisHistory').innerHTML = '';
   $('#analysisHistoryWrap').style.display = 'none';
+  $('#analysisHistory').disabled = false;
   const speakers = document.getElementById('speakerPanel');
   if (speakers) speakers.remove();
   state._analysisRaw = '';
@@ -972,8 +980,6 @@ function notice(text) {
 
 // Every slow answer checks this before it touches the page: only the latest
 // selection may draw.
-let selection = 0;
-
 async function selectJob(jobId) {
   const mine = ++selection;
   const stale = () => mine !== selection;
@@ -993,7 +999,9 @@ async function selectJob(jobId) {
     const res = await fetch(`/api/jobs/${jobId}`);
     if (stale()) return;
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || res.statusText);
-    state.jobs[jobId] = await res.json();
+    const fresh = await res.json();
+    if (stale()) return;
+    state.jobs[jobId] = fresh;
   } catch (e) {
     if (!stale()) $('#transcriptPanel').replaceChildren(notice(t('err.prefix', { msg: e.message })));
     return;
@@ -1014,7 +1022,7 @@ async function selectJob(jobId) {
   }
 
   const latest = job.analyses[job.analyses.length - 1];
-  if (job.status === 'analyzing') connectSSE(jobId);
+  if (job.status === 'analyzing') { $('#analysisHistory').disabled = true; connectSSE(jobId); }
   else {
     $('#analyzeBtn').disabled = false;
     if (latest) showAnalysis(latest);
@@ -1212,6 +1220,9 @@ $('#analyzeBtn').addEventListener('click', async () => {
   const angle = $('#angleOverride').value || null;
 
   $('#analyzeBtn').disabled = true;
+  // The answer is written in the same panel as older analyses: one at a time.
+  $('#analysisHistory').value = '';
+  $('#analysisHistory').disabled = $('#deleteAnalysisBtn').disabled = true;
   $('#analysisPanel').innerHTML = '';
   state._analysisRaw = '';
   state.shownAnalysis = '';
@@ -1229,7 +1240,7 @@ $('#analyzeBtn').addEventListener('click', async () => {
     if (!res.ok) {
       const e = await res.json();
       alert(e.detail || t('err.analysis'));
-      if (state.activeJob === jobId) $('#analyzeBtn').disabled = false;
+      if (state.activeJob === jobId) selectJob(jobId);
     } else if (state.jobs[jobId]) {
       state.jobs[jobId].status = 'analyzing';
       renderJobList();

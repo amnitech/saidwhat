@@ -1,9 +1,11 @@
 """Failures found in the December 2026 audit. Each one happened for real."""
 import asyncio
 import json
+import shutil
 import sys
 import time
 import types
+from pathlib import Path
 
 import httpx
 import pytest
@@ -59,7 +61,7 @@ def analyze(client, job_id, pattern="summarize_meeting"):
 
 # --- other websites -------------------------------------------------------
 
-@pytest.mark.parametrize("origin", ["https://evil.example", "null", "http://testserver.evil.example", "http://testserver:9"])
+@pytest.mark.parametrize("origin", ["https://evil.example", "null", "http://testserver.evil.example", "http://testserver:9", "https://testserver", "http://["])
 def test_other_origins_are_refused(client, origin):
     job_id = upload(client)
     for call in (client.get, client.delete):
@@ -78,11 +80,18 @@ def test_unknown_host_is_refused(client):
     assert client.get("/api/jobs", headers={"Host": "evil.example"}).status_code == 403
 
 
-@pytest.mark.parametrize("name", ["../profiles", "..", "", "a/b", "/etc"])
-def test_pattern_and_profile_names_stay_in_their_folder(project, name):
+def test_pattern_and_profile_names_stay_in_their_folder(client, project):
+    """Real files, just outside: they would load without the check."""
+    shutil.copytree(project / "patterns" / "summarize_meeting", project / "outside")
+    shutil.copy(project / "profiles" / "default.yaml", project / "outside.yaml")
     for find in (analyzer.find_pattern, analyzer.find_profile):
-        with pytest.raises(FileNotFoundError):
-            find(name, get_config())
+        for name in ("../outside", str(project / "outside")):
+            with pytest.raises(FileNotFoundError):
+                find(name, get_config())
+    job_id = upload(client)
+    for body in ({"pattern": "../outside"}, {"pattern": "summarize_meeting", "profile": "a\0b"}):
+        assert client.post(f"/api/jobs/{job_id}/analyze", json=body).status_code == 404
+    assert client.get(f"/api/jobs/{job_id}").json()["status"] == "transcribed"
 
 
 # --- a failed analysis ----------------------------------------------------
@@ -107,6 +116,34 @@ def test_partial_answer_is_kept_and_marked(client, monkeypatch):
     _load_jobs_from_disk()
     stored = client.get(f"/api/jobs/{job_id}").json()["analyses"][-1]
     assert (stored["status"], stored["content"], stored["error"]) == ("incomplete", "Half an ans", "provider died")
+    assert client.get(f"/api/jobs/{job_id}").json()["status"] == "transcribed"  # not "done"
+
+
+def test_full_disk_never_leaves_a_cut_answer_marked_done(client, monkeypatch):
+    job_id = upload(client)
+    answers(monkeypatch, "Half", error="died")
+    real = Path.write_text
+
+    def full(self, *a, **k):
+        if self.parent.name == "analyses" and self.suffix == ".json":
+            raise OSError("No space left on device")
+        return real(self, *a, **k)
+    monkeypatch.setattr(Path, "write_text", full)
+    assert analyze(client, job_id)["analyses"][-1]["status"] == "error"
+    jobs.clear()
+    _load_jobs_from_disk()
+    assert client.get(f"/api/jobs/{job_id}").json()["analyses"] == []
+
+
+def test_a_copied_transcript_stays_its_own_job(client, project):
+    job_id = upload(client)
+    root = project / "output" / "jobs"
+    shutil.copytree(root / job_id, root / "aaaa-copy")
+    jobs.clear()
+    _load_jobs_from_disk()
+    assert set(jobs) == {job_id, "aaaa-copy"}
+    client.delete("/api/jobs/aaaa-copy?delete_files=true&delete_audio=true")
+    assert (root / job_id / "transcript.txt").is_file()
 
 
 def test_missing_transcript_does_not_hang(client):
@@ -115,30 +152,24 @@ def test_missing_transcript_does_not_hang(client):
     assert analyze(client, job_id)["analyses"][-1]["status"] == "error"
 
 
-def test_second_analysis_is_refused_while_one_runs(client, monkeypatch):
+def test_second_analysis_is_refused_before_the_first_even_starts(client, monkeypatch):
     job_id = upload(client)
-
-    async def slow(**kw):
-        await asyncio.sleep(0.2)
-        yield "x"
-    monkeypatch.setattr(analyzer, "stream_ollama", slow)
+    monkeypatch.setattr(main_mod, "_spawn", lambda coro: coro.close())
     codes = [client.post(f"/api/jobs/{job_id}/analyze", json={"pattern": "summarize_meeting"}).status_code for _ in range(2)]
     assert codes == [202, 400]
-    settle(client, job_id)
 
 
 # --- history --------------------------------------------------------------
 
 def test_history_survives_a_restart_in_order_with_its_names(client, monkeypatch):
     job_id = upload(client)
-    for text in ("first", "second"):
+    for text in ("first", "second", "third", "fourth"):  # within the same second
         answers(monkeypatch, text)
         analyze(client, job_id)
-        time.sleep(1.05)  # file names sort by second
     jobs.clear()
     _load_jobs_from_disk()
     job = client.get(f"/api/jobs/{job_id}").json()
-    assert [a["content"] for a in job["analyses"]] == ["first", "second"]
+    assert [a["content"] for a in job["analyses"]] == ["first", "second", "third", "fourth"]
     listed = client.get(f"/api/jobs/{job_id}/analyses").json()
     assert {(a["pattern"], a["profile"]) for a in listed} == {("summarize_meeting", "default")}
 
@@ -178,6 +209,34 @@ def test_delete_while_running_leaves_nothing(client, project):
     assert not list((project / "input").rglob("slow-private.mp3"))
 
 
+def test_delete_spares_what_the_app_did_not_import(client, project):
+    job_id = upload(client)
+    neighbour = project / "input" / "video" / job_id / "holiday.mp4"
+    neighbour.parent.mkdir(parents=True)
+    neighbour.write_bytes(b"x")
+    mine = project / "input" / "audio" / "original.mp3"
+    mine.write_bytes(b"x")
+    client.delete(f"/api/jobs/{job_id}?delete_files=true&delete_audio=true")
+    assert neighbour.is_file()
+    job_id = upload(client)
+    jobs[job_id].file_path = str(mine)
+    body = client.delete(f"/api/jobs/{job_id}?delete_files=true&delete_audio=true").json()
+    assert mine.is_file() and body["kept"] == [str(mine)]
+
+
+def test_sound_extracted_from_a_video_never_stays(monkeypatch, project):
+    def ffmpeg(cmd, **kw):
+        next(Path(c) for c in cmd if c.endswith(".wav")).write_bytes(b"private")
+    monkeypatch.setattr(transcriber.subprocess, "run", ffmpeg)
+
+    def no_model(config):
+        raise RuntimeError("CUDA out of memory")
+    monkeypatch.setattr(transcriber, "_get_model", no_model)
+    with pytest.raises(RuntimeError):
+        transcriber._transcribe_sync(project / "call.mp4", get_config(), job_id="j")
+    assert list((project / "input").rglob("*.wav")) == []
+
+
 def test_delete_reports_files_still_on_disk(client, monkeypatch):
     job_id = upload(client)
     monkeypatch.setattr(main_mod.shutil, "rmtree", lambda *a, **k: None)
@@ -208,6 +267,7 @@ TEXT = {"choices": [{"delta": {"content": "half"}}]}
     sse(TEXT),
     sse(TEXT, {"choices": [{"delta": {}, "finish_reason": "length"}]}, "[DONE]"),
     sse("[DONE]"),
+    sse(TEXT, "{broken", TEXT, "[DONE]"),
 ])
 def test_openrouter_never_passes_a_cut_answer(monkeypatch, body):
     use(monkeypatch, lambda req: httpx.Response(200, text=body))
@@ -222,6 +282,7 @@ def test_openrouter_full_answer(monkeypatch):
 
 @pytest.mark.parametrize("lines", [
     ['{"response":"half"}'], ['{"response":"half"}', '{"error":"died"}'],
+    ['{"response":"A"}', "{broken", '{"response":"C","done":true}'],
     ['{"response":"half","done":true,"done_reason":"length"}'], ['{"response":"","done":true}'],
 ])
 def test_ollama_never_passes_a_cut_answer(monkeypatch, lines):

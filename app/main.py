@@ -24,7 +24,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app.analyzer import run_analysis
+from app.analyzer import find_pattern, find_profile, run_analysis
 from app.config import get_config
 from app.models import (
     Analysis,
@@ -35,7 +35,9 @@ from app.models import (
 )
 from app.patterns import Pattern
 from app.profiles import Profile
-from app.transcriber import AUDIO_EXTS, SUPPORTED_LANGUAGES, VIDEO_EXTS, resolve_language, transcribe_file
+from app.transcriber import (
+    AUDIO_EXTS, SUPPORTED_LANGUAGES, VIDEO_EXTS, extracted_wav, resolve_language, transcribe_file,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -57,10 +59,14 @@ async def _same_origin_only(request: Request, call_next):
     cross-site reads and writes, and it must be this very server.
     """
     host = request.headers.get("host", "").lower()
-    if (urlsplit(f"//{host}").hostname or "") not in _allowed_hosts():
+    try:
+        hostname = urlsplit(f"//{host}").hostname
+    except ValueError:
+        hostname = None
+    if hostname not in _allowed_hosts():
         return JSONResponse({"detail": "Hôte non autorisé. Voir SAIDWHAT_HOSTS dans le README."}, status_code=403)
     origin = request.headers.get("origin")
-    if origin is not None and urlsplit(origin.lower()).netloc != host:
+    if origin is not None and origin.lower() != f"{request.url.scheme}://{host}":
         return JSONResponse({"detail": "Origine non autorisée"}, status_code=403)
     return await call_next(request)
 
@@ -173,6 +179,12 @@ def _read_analysis_meta(md: Path) -> dict:
     return meta
 
 
+def _stored_analyses(analyses_dir: Path) -> list[tuple[Path, dict]]:
+    """Every stored analysis with its metadata, oldest first."""
+    found = [(md, _read_analysis_meta(md)) for md in analyses_dir.glob("*.md")]
+    return sorted(found, key=lambda item: (item[1].get("created") or item[1]["timestamp"], item[0].stem))
+
+
 def _load_analyses_for_job(job_dir: Path) -> list[Analysis]:
     """List analyses inside output/jobs/{job_id}/analyses/.
     Oldest first, like the live list: the last one is the latest."""
@@ -180,8 +192,7 @@ def _load_analyses_for_job(job_dir: Path) -> list[Analysis]:
     if not analyses_dir.is_dir():
         return []
     out: list[Analysis] = []
-    for md in sorted(analyses_dir.glob("*.md")):
-        meta = _read_analysis_meta(md)
+    for md, meta in _stored_analyses(analyses_dir):
         try:
             content = md.read_text(encoding="utf-8")
         except Exception:
@@ -294,7 +305,7 @@ def _load_jobs_from_disk() -> None:
             logger.warning("Skipping unreadable JSON %s: %s", json_path, exc)
             continue
 
-        job_id = data.get("job_id") or job_dir.name
+        job_id = job_dir.name  # the folder decides: a copied JSON may name another job
         if job_id in jobs:
             continue
 
@@ -308,8 +319,8 @@ def _load_jobs_from_disk() -> None:
         else:
             file_type = "audio"
 
-        txt_path = data.get("txt_path") or str(job_dir / "transcript.txt")
-        srt_path = data.get("srt_path") or str(job_dir / "transcript.srt")
+        txt_path = str(job_dir / "transcript.txt")
+        srt_path = str(job_dir / "transcript.srt")
 
         analyses = _load_analyses_for_job(job_dir)
 
@@ -321,7 +332,7 @@ def _load_jobs_from_disk() -> None:
         job = Job(
             id=job_id,
             filename=filename,
-            status=JobStatus.DONE if analyses else JobStatus.TRANSCRIBED,
+            status=_settled_status(analyses),
             created_at=created_at,
             file_type=file_type,
             file_path=source,
@@ -506,19 +517,28 @@ def _store_analysis(job_id: str, analysis: Analysis, text: str) -> None:
     now = datetime.now()
     analysis_id = f"{now:%Y-%m-%dT%H-%M-%S}_{analysis.pattern}_{analysis.profile}_{uuid.uuid4().hex[:6]}"
     output_path = output_dir / f"{analysis_id}.md"
-    output_path.write_text(text, encoding="utf-8")
     meta = {
         "pattern": analysis.pattern, "profile": analysis.profile, "status": analysis.status,
-        "timestamp": f"{now:%Y-%m-%d %H:%M:%S}", "error": analysis.error, "note": analysis.note,
+        "timestamp": f"{now:%Y-%m-%d %H:%M:%S}", "created": f"{now:%Y-%m-%d %H:%M:%S.%f}", "error": analysis.error, "note": analysis.note,
     }
     output_path.with_suffix(".json").write_text(
         json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    # The text comes last and in one move: a full disk must not leave a cut
+    # answer behind without the metadata that says it is cut.
+    draft = output_path.with_suffix(".tmp")
+    try:
+        draft.write_text(text, encoding="utf-8")
+        draft.replace(output_path)
+    except OSError:
+        draft.unlink(missing_ok=True)
+        output_path.with_suffix(".json").unlink(missing_ok=True)
+        raise
     analysis.id, analysis.output_path = analysis_id, str(output_path)
 
 
-def _settled_status(job: Job) -> JobStatus:
+def _settled_status(analyses: list[Analysis]) -> JobStatus:
     """Status of a transcribed job when no analysis is running."""
-    return JobStatus.DONE if any(a.output_path for a in job.analyses) else JobStatus.TRANSCRIBED
+    return JobStatus.DONE if any(a.status == "done" for a in analyses) else JobStatus.TRANSCRIBED
 
 
 async def _analyze_job(
@@ -565,10 +585,10 @@ async def _analyze_job(
     if collected:
         try:
             _store_analysis(job_id, analysis, analysis.content)
-        except OSError as exc:
+        except Exception as exc:
             logger.exception("Could not store analysis for job %s", job_id)
             analysis.status, analysis.error = "error", f"Analyse non enregistrée : {exc}"
-    job.status = _settled_status(job)
+    job.status = _settled_status(job.analyses)
     if analysis.status == "done":
         _push_event(job_id, {"type": "analysis_done", "output_path": analysis.output_path})
     else:
@@ -685,7 +705,8 @@ async def delete_job(
 
     delete_files also removes output/jobs/{job_id}/ (transcripts + analyses).
     delete_audio also removes the uploaded copy of the recording. `failed`
-    lists what is still on disk.
+    lists what is still on disk, `kept` a recording that was not imported by
+    the app and may be the user's only original.
     """
     if job_id not in jobs:
         raise HTTPException(status_code=404, detail="Job introuvable")
@@ -693,10 +714,10 @@ async def delete_job(
     job = jobs.pop(job_id)
     job_events.pop(job_id, None)
     _pending_deletions[job_id] = (delete_files, delete_audio)
-    removed, failed = _delete_job_files(job)
+    removed, failed, kept = _delete_job_files(job)
     if job.status not in _ACTIVE_STATUSES:
         _pending_deletions.pop(job_id, None)
-    return {"deleted": not failed, "job_id": job_id, "files_removed": removed, "failed": failed}
+    return {"deleted": not failed, "job_id": job_id, "files_removed": removed, "failed": failed, "kept": kept}
 
 
 # Choices made when deleting a job that was still running: its files are
@@ -704,27 +725,41 @@ async def delete_job(
 _pending_deletions: dict[str, tuple[bool, bool]] = {}
 
 
-def _delete_job_files(job: Job) -> tuple[list[str], list[str]]:
-    """Delete what the user asked for. Returns (removed, still on disk)."""
+def _delete_job_files(job: Job) -> tuple[list[str], list[str], list[str]]:
+    """Delete what the user asked for. Returns (removed, still on disk, kept)."""
     delete_files, delete_audio = _pending_deletions.get(job.id, (False, False))
     root = get_config().project_dir
-    targets = [root / "output" / "jobs" / job.id] if delete_files else []
-    if delete_audio:
-        # Only the per-upload folder is ours. A file placed by hand in input/
-        # may be the user's only original.
-        targets += [root / "input" / kind / job.id for kind in ("audio", "video")]
-    removed: list[str] = []
-    failed: list[str] = []
-    for folder in targets:
-        if not folder.is_dir():
-            continue
-        files = [p for p in folder.rglob("*") if p.is_file()]
+    targets: list[Path] = []
+    kept: list[str] = []
+    folder = root / "output" / "jobs" / job.id
+    if delete_files and folder.is_dir():
+        targets = [p for p in folder.rglob("*") if p.is_file()] + [folder]
         shutil.rmtree(folder, ignore_errors=True)
-        for path in files:
-            (failed if path.exists() else removed).append(str(path))
+    if delete_audio:
+        source = Path(job.file_path)
+        copy = root / "input" / job.file_type / job.id / source.name
+        if source.parent.name == job.id:
+            if copy.is_file():
+                targets.append(copy)
+        elif source.is_file():
+            kept.append(str(source))
+        wav = extracted_wav(root, job.id)
+        if wav.is_file():
+            targets.append(wav)
+        for path in {copy, wav} & set(targets):
+            try:
+                path.unlink()
+            except OSError as exc:
+                logger.warning("Could not delete %s: %s", path, exc)
+        try:
+            copy.parent.rmdir()  # only if nothing else is in it
+        except OSError:
+            pass
+    removed = [str(p) for p in targets if p != folder and not p.exists()]
+    failed = [str(p) for p in targets if p.exists()]
     if failed:
         logger.error("Could not delete: %s", failed)
-    return removed, failed
+    return removed, failed, kept
 
 
 def _finish_deletion(job: Job) -> None:
@@ -834,6 +869,13 @@ async def analyze_job(job_id: str, request: AnalyzeRequest):
         )
     if not job.transcript_path:
         raise HTTPException(status_code=400, detail="Transcript introuvable")
+
+    try:
+        find_pattern(request.pattern, get_config())
+        if request.profile and request.profile.strip():
+            find_profile(request.profile, get_config())
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
 
     job.status = JobStatus.ANALYZING  # now, so a double click is refused
     _spawn(
@@ -1034,8 +1076,7 @@ async def list_job_analyses(job_id: str):
     if not analyses_dir.is_dir():
         return []
     out = []
-    for md in sorted(analyses_dir.glob("*.md"), reverse=True):
-        meta = _read_analysis_meta(md)
+    for md, meta in reversed(_stored_analyses(analyses_dir)):
         entry = {k: meta[k] for k in ("id", "pattern", "profile", "timestamp")}
         entry["status"] = meta.get("status", "done")
         try:
@@ -1098,7 +1139,7 @@ async def delete_job_analysis(job_id: str, analysis_id: str):
     job = jobs[job_id]
     job.analyses = [a for a in job.analyses if a.id != analysis_id]
     if job.status not in _ACTIVE_STATUSES:
-        job.status = _settled_status(job)
+        job.status = _settled_status(job.analyses)
     return {"deleted": True, "analysis_id": analysis_id}
 
 

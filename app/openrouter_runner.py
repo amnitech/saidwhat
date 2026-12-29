@@ -76,8 +76,8 @@ async def stream_openrouter(
                         break
                     try:
                         event = json.loads(data)
-                    except json.JSONDecodeError:
-                        continue
+                    except json.JSONDecodeError as exc:
+                        raise RuntimeError("Réponse illisible de OpenRouter.") from exc
                     if event.get("error"):
                         err = event["error"]
                         message = err.get("message") if isinstance(err, dict) else err

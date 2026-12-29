@@ -1,4 +1,5 @@
 """The main workflow in a real browser, with a fake engine and provider."""
+import asyncio
 import socket
 import threading
 import time
@@ -127,6 +128,39 @@ def test_late_answer_never_replaces_the_selection(page):
     page.wait_for_timeout(1500)  # several late answers follow each other: let them all land
     shows(page, "Words of second.mp3")
     expect(page.locator("#transcriptPanel")).not_to_contain_text("first.mp3")
+
+
+def test_long_import_does_not_steal_the_screen(page):
+    for name in ("open.mp3", "other.mp3"):
+        drop(page, name)
+        shows(page, f"Words of {name}")
+    page.evaluate("""() => { const real = window.fetch; window.fetch = async (u, ...a) => {
+        if (String(u).includes('/api/upload')) await new Promise(ok => setTimeout(ok, 700));
+        return real(u, ...a); } }""")
+    drop(page, "long-import.mp3")
+    row(page, "open.mp3").click()
+    expect(row(page, "long-import")).to_be_visible()
+    page.wait_for_timeout(500)
+    shows(page, "Words of open.mp3")
+
+
+def test_older_analysis_cannot_mix_with_the_one_being_written(page, monkeypatch):
+    answer(monkeypatch, "Older")
+    drop(page, "meeting.mp3")
+    shows(page, "Words of meeting.mp3")
+    page.click("#analyzeBtn")
+    expect(page.locator("#analysisHistory")).to_be_enabled()
+    expect(page.locator("#analysisPanel")).to_contain_text("Older")
+
+    async def slow(**kw):
+        yield "Newer"
+        await asyncio.sleep(1)
+        yield " text"
+    monkeypatch.setattr(analyzer, "stream_ollama", slow)
+    page.click("#analyzeBtn")
+    expect(page.locator("#analysisHistory")).to_be_disabled()
+    expect(page.locator("#analysisPanel")).to_have_text("Newer text")
+    expect(page.locator("#analysisHistory")).to_be_enabled()
 
 
 def test_speakers_of_one_recording_do_not_leak_into_the_next(page):

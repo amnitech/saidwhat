@@ -143,7 +143,7 @@ The dashboard is a thin client over a small FastAPI API (interactive docs at `/d
 
 saidwhat has **no authentication**. Docker Compose publishes it on `127.0.0.1` only. Don't expose it on a network without putting an authenticating reverse proxy in front: anyone who can reach it can upload files and spend your OpenRouter credit.
 
-It only answers to `localhost` and `127.0.0.1`, and refuses requests coming from other websites open in your browser. Behind a proxy or on another host name, list the names it should accept: `SAIDWHAT_HOSTS=transcripts.example.lan`.
+It only answers to `localhost` and `127.0.0.1`, and refuses requests coming from other websites open in your browser. Behind a proxy or on another host name, list the names it should accept: `SAIDWHAT_HOSTS=transcripts.example.lan`. The proxy must forward `Host` and `X-Forwarded-Proto`.
 
 Profiles you create stay on your machine: git and the Docker image ignore them.
 

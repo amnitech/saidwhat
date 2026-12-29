@@ -50,8 +50,8 @@ async def stream_ollama(
                         continue
                     try:
                         event = json.loads(raw_line)
-                    except json.JSONDecodeError:
-                        continue
+                    except json.JSONDecodeError as exc:
+                        raise RuntimeError("Réponse illisible de Ollama.") from exc
                     if event.get("error"):
                         raise RuntimeError(f"Ollama a interrompu la réponse : {event['error']}")
                     chunk = event.get("response", "")
