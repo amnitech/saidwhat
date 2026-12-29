@@ -5,9 +5,10 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from app.analyzer import build_user_prompt
-from app.main import app, jobs, _rewrite_outputs
+from app.main import app, jobs
 from app.models import Job, JobStatus
 from app.config import get_config
+from app.workspace import write_exports
 
 client = TestClient(app)
 
@@ -69,7 +70,7 @@ class TestRewriteOutputs:
             speakers={"SPEAKER_00": "Interviewer", "SPEAKER_01": "Alex"},
         )
 
-        _rewrite_outputs(job)
+        write_exports(job)
 
         txt_content = txt_file.read_text()
         assert "[Interviewer]" in txt_content
@@ -80,9 +81,8 @@ class TestRewriteOutputs:
         assert "[Interviewer]" in srt_content
         assert "[Alex]" in srt_content
 
-        json_content = json.loads(json_file.read_text())
-        assert json_content["speakers"]["SPEAKER_00"] == "Interviewer"
-        assert json_content["speakers"]["SPEAKER_01"] == "Alex"
+        # What the machine heard is left alone: the names live in review.json.
+        assert json.loads(json_file.read_text())["speakers"]["SPEAKER_00"] == ""
 
     def test_empty_mapping_noop(self, tmp_path):
         txt_file = tmp_path / "test.txt"
@@ -96,7 +96,7 @@ class TestRewriteOutputs:
             speakers={},
         )
 
-        _rewrite_outputs(job)
+        write_exports(job)
         assert "[SPEAKER_00]" in txt_file.read_text()
 
     def test_partial_rename(self, tmp_path):
@@ -123,7 +123,7 @@ class TestRewriteOutputs:
             speakers={"SPEAKER_00": "Alice", "SPEAKER_01": ""},
         )
 
-        _rewrite_outputs(job)
+        write_exports(job)
         txt_content = txt_file.read_text()
         assert "[Alice]" in txt_content
         assert "[SPEAKER_01]" in txt_content
@@ -157,7 +157,7 @@ class TestRewriteOutputs:
             speakers={"SPEAKER_00": "Alice"},
         )
 
-        _rewrite_outputs(job)
+        write_exports(job)
         txt_content = txt_file.read_text()
         assert "[Alice] Bonjour" in txt_content
         assert "Sans locuteur" in txt_content
@@ -175,12 +175,14 @@ class TestRewriteOutputs:
             speakers={"SPEAKER_00": "Alice"},
         )
         # Should not raise — json_path file doesn't exist, so is_file() returns False
-        _rewrite_outputs(job)
+        write_exports(job)
 
 
 class TestPatchSpeakersEndpoint:
-    def test_rename_speakers(self, tmp_path):
-        json_file = tmp_path / "test.json"
+    def test_rename_speakers(self, project):
+        folder = project / "output" / "jobs" / "test-patch"
+        folder.mkdir(parents=True)
+        json_file = folder / "transcript.json"
         json_file.write_text(json.dumps({
             "speakers": {"SPEAKER_00": ""},
             "segments": [
@@ -188,7 +190,7 @@ class TestPatchSpeakersEndpoint:
             ],
         }))
 
-        txt_file = tmp_path / "test.txt"
+        txt_file = folder / "transcript.txt"
         txt_file.write_text("[SPEAKER_00] Bonjour\n")
 
         job = Job(

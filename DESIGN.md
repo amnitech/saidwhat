@@ -1,5 +1,7 @@
 # saidwhat — Design Document
 
+> Document de départ, partiellement dépassé : l'écran, la relecture, le vocabulaire et le compte rendu actuels sont décrits dans le [README](README.md).
+
 ## Vision
 
 Un outil local, privé et user-friendly pour transcrire de l'audio/vidéo et en extraire de l'intelligence via des patterns AI — inspiré de [Fabric](https://github.com/danielmiessler/fabric) par Daniel Miessler.

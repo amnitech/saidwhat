@@ -1,5 +1,5 @@
 """The main workflow in a real browser, with a fake engine and provider."""
-import asyncio
+import json
 import socket
 import threading
 import time
@@ -12,6 +12,7 @@ from playwright.sync_api import expect, sync_playwright  # noqa: E402
 
 import app.analyzer as analyzer  # noqa: E402
 import app.main as main_mod  # noqa: E402
+from app import workspace  # noqa: E402
 from app.main import app, jobs  # noqa: E402
 from tests.fakes import fake_transcriber  # noqa: E402
 
@@ -54,156 +55,286 @@ def page(browser, server):
     assert errors == []
 
 
-def drop(page, name):
-    page.set_input_files("#fileInput", {"name": name, "mimeType": "audio/mpeg", "buffer": b"xx"})
+@pytest.fixture
+def demo(page):
+    page.get_by_role("button", name="Open the fictional example").click()
+    expect(page.locator("#title")).to_have_text("Léa, essai sur les baguettes")
+    return page
+
+
+def drop(page, *names):
+    page.set_input_files("#files", [{"name": n, "mimeType": "audio/mpeg", "buffer": b"xx"} for n in names])
 
 
 def shows(page, text):
-    expect(page.locator("#transcriptPanel")).to_contain_text(text)
+    expect(page.locator("#content")).to_contain_text(text)
+
+
+def home(page):
+    page.click("#home")
+    expect(page.locator("#recCall")).to_be_visible()
 
 
 def row(page, name):
-    return page.locator(".job-item", has_text=name)
+    return page.locator(".item", has_text=name)
 
 
-def answer(monkeypatch, *parts, error=None):
+def model(monkeypatch, *answers, error=None):
+    left = list(answers)
+
+    async def models():
+        return ["magistral:latest"]
+
     async def stream(**kw):
-        for part in parts:
-            yield part
         if error:
             raise RuntimeError(error)
+        yield left.pop(0)
+    monkeypatch.setattr(workspace, "installed_models", models)
     monkeypatch.setattr(analyzer, "stream_ollama", stream)
 
 
-def test_default_analysis_is_the_configured_one(page):
-    expect(page.locator("#patternSelect")).to_have_value("summarize_meeting")
+def order(page):
+    page.locator("dialog").get_by_role("button", name="Write the report").click()
 
 
-def test_transcribe_then_analyze_without_clicking_again(page, monkeypatch):
-    answer(monkeypatch, "# Summary\n\nAll good")
+REPORT = [json.dumps({"title": "A call", "summary": [{"text": "All good", "evidence": [1]}]}),
+          json.dumps({"checks": [{"n": 1, "supported": "yes"}]})]
+
+
+# --- one recording among others ---
+
+def test_a_file_becomes_a_text(page):
     drop(page, "slow-meeting.mp3")
+    expect(page.locator("#stage")).to_contain_text("Writing the text")
     shows(page, "Words of slow-meeting.mp3")
-    page.click("#analyzeBtn", timeout=2000)
-    expect(page.locator("#analysisPanel")).to_contain_text("All good")
-    expect(page.locator("#dlAnalysis")).to_be_visible()
-    expect(page.locator("#analyzeBtn")).to_be_enabled()
-    with page.expect_download() as dl:
-        page.click("#dlAnalysis")
-    assert "All good" in dl.value.path().read_text()
+    page.reload()
+    shows(page, "Words of slow-meeting.mp3")
 
 
-def test_failed_analysis_can_be_retried(page, monkeypatch):
-    answer(monkeypatch, "Half", error="provider died")
-    drop(page, "meeting.mp3")
-    shows(page, "Words of meeting.mp3")
-    page.click("#analyzeBtn")
-    expect(page.locator("#analysisPanel .warning")).to_contain_text("provider died")
-    expect(page.locator("#analysisPanel")).to_contain_text("Half")
-    answer(monkeypatch, "Second try")
-    page.click("#analyzeBtn")
-    expect(page.locator("#analysisPanel")).to_contain_text("Second try")
-    expect(page.locator("#analysisPanel .warning")).to_have_count(0)
+def test_several_files_end_in_the_list(page):
+    drop(page, "slow-1.mp3", "quick-2.mp3")
+    expect(row(page, "slow-1")).to_be_visible()
+    expect(row(page, "slow-1").locator(".state")).to_have_text("Ready", timeout=8000)
+    row(page, "quick-2").click()
+    shows(page, "Words of quick-2.mp3")
 
 
 def test_failed_transcription_never_shows_another_recording(page):
     drop(page, "client-a.mp3")
     shows(page, "Words of client-a.mp3")
     drop(page, "broken-b.mp3")
-    shows(page, "CUDA out of memory")
+    expect(page.locator("#stage")).to_contain_text("CUDA out of memory")
+    expect(page.locator("#workspace")).to_be_hidden()
+    home(page)
     row(page, "client-a").click()
     shows(page, "Words of client-a.mp3")
+    home(page)
     row(page, "broken-b").click()
-    shows(page, "CUDA out of memory")
-    expect(page.locator("#transcriptPanel")).not_to_contain_text("client-a")
-    expect(page.locator("#speakerPanel")).to_have_count(0)
-    expect(page.locator("#analyzeBtn")).to_be_disabled()
+    expect(page.locator("#stage")).to_contain_text("CUDA out of memory")
+    expect(page.get_by_role("button", name="Try again")).to_be_visible()
 
 
 def test_late_answer_never_replaces_the_selection(page):
-    for name in ("first.mp3", "second.mp3"):
-        drop(page, name)
-        shows(page, f"Words of {name}")
+    drop(page, "first.mp3", "second.mp3")
+    expect(row(page, "second")).to_be_visible()
     first = next(j.id for j in jobs.values() if j.filename == "first.mp3")
+    expect(row(page, "second").locator(".state")).to_have_text("Ready")
     page.evaluate("""id => { const real = window.fetch; window.fetch = async (u, ...a) => {
         const r = await real(u, ...a);
-        if (String(u).includes(id)) { await new Promise(ok => setTimeout(ok, 400)); window.late = true; }
+        if (String(u).includes(id)) { await new Promise(ok => setTimeout(ok, 700)); window.late = true; }
         return r; } }""", first)
     row(page, "first").click()
+    home(page)
     row(page, "second").click()
     page.wait_for_function("window.late")
     page.wait_for_timeout(1500)  # several late answers follow each other: let them all land
     shows(page, "Words of second.mp3")
-    expect(page.locator("#transcriptPanel")).not_to_contain_text("first.mp3")
+    expect(page.locator("#content")).not_to_contain_text("first.mp3")
 
 
 def test_long_import_does_not_steal_the_screen(page):
-    for name in ("open.mp3", "other.mp3"):
-        drop(page, name)
-        shows(page, f"Words of {name}")
+    drop(page, "open.mp3")
+    shows(page, "Words of open.mp3")
     page.evaluate("""() => { const real = window.fetch; window.fetch = async (u, ...a) => {
-        if (String(u).includes('/api/upload')) await new Promise(ok => setTimeout(ok, 700));
+        if (String(u).includes('/api/upload')) { await new Promise(ok => setTimeout(ok, 700)); window.sent = true; }
         return real(u, ...a); } }""")
     drop(page, "long-import.mp3")
-    row(page, "open.mp3").click()
-    expect(row(page, "long-import")).to_be_visible()
+    home(page)
+    row(page, "open").click()
+    page.wait_for_function("window.sent")
     page.wait_for_timeout(500)
     shows(page, "Words of open.mp3")
-
-
-def test_older_analysis_cannot_mix_with_the_one_being_written(page, monkeypatch):
-    answer(monkeypatch, "Older")
-    drop(page, "meeting.mp3")
-    shows(page, "Words of meeting.mp3")
-    page.click("#analyzeBtn")
-    expect(page.locator("#analysisHistory")).to_be_enabled()
-    expect(page.locator("#analysisPanel")).to_contain_text("Older")
-
-    async def slow(**kw):
-        yield "Newer"
-        await asyncio.sleep(1)
-        yield " text"
-    monkeypatch.setattr(analyzer, "stream_ollama", slow)
-    page.click("#analyzeBtn")
-    expect(page.locator("#analysisHistory")).to_be_disabled()
-    expect(page.locator("#analysisPanel")).to_have_text("Newer text")
-    expect(page.locator("#analysisHistory")).to_be_enabled()
-
-
-def test_speakers_of_one_recording_do_not_leak_into_the_next(page):
-    drop(page, "client-a.mp3")
-    expect(page.locator("[data-speaker]")).to_have_count(1)
-    drop(page, "slow-b.mp3")
-    expect(row(page, "slow-b")).to_be_visible()
-    expect(page.locator("[data-speaker]")).to_have_count(0)
-
-
-def test_background_recording_ends_in_the_list(page):
-    drop(page, "slow-1.mp3")
-    expect(row(page, "slow-1")).to_be_visible()
-    drop(page, "quick-2.mp3")
-    expect(row(page, "slow-1").locator(".badge")).to_have_attribute("title", "transcribed", timeout=8000)
-
-
-def test_speaker_name_with_quotes(page):
-    drop(page, "meeting.mp3")
-    page.fill("[data-speaker]", 'Jean "JJ" Dupont')
-    page.click("#saveSpeakersBtn")
-    shows(page, '[Jean "JJ" Dupont]')
-    expect(page.locator("[data-speaker]")).to_have_value('Jean "JJ" Dupont')
+    home(page)
+    expect(row(page, "long-import")).to_be_visible()
 
 
 def test_missing_speakers_are_explained(page):
     drop(page, "nospeaker.mp3")
-    shows(page, "Locuteurs non détectés")
+    expect(page.locator("#notice")).to_contain_text("Speakers not detected")
     shows(page, "Words of nospeaker.mp3")
+
+
+def test_a_text_without_sound_stays_readable(page):
+    drop(page, "meeting.mp3")  # two bytes: nothing to play
+    expect(page.locator("#notice")).to_contain_text("Sound unreadable")
+    expect(page.locator("footer")).to_be_hidden()
+    shows(page, "Words of meeting.mp3")
 
 
 def test_delete_also_erases_the_audio(page, project):
     drop(page, "private.mp3")
     shows(page, "Words of private.mp3")
-    row(page, "private").hover()
-    row(page, "private").locator(".job-delete").click()
-    expect(page.locator("#deleteAudio")).to_be_checked()
-    page.click("#deleteForm button[type=submit]")
+    page.click("#erase")
+    page.locator("dialog").get_by_role("button", name="Delete").click()
+    expect(page.locator("#recCall")).to_be_visible()
     expect(row(page, "private")).to_have_count(0)
     assert not list((project / "input").rglob("private.mp3"))
+
+
+# --- review ---
+
+def test_three_occurrences_are_corrected_and_undone_together(demo):
+    expect(demo.locator("#pending")).to_have_text("7 to check")
+    demo.get_by_role("button", name="See the 3 occurrences").click()
+    demo.locator("dialog").get_by_role("button", name="Accept (3)").click()
+    expect(demo.locator("#pending")).to_have_text("4 to check")
+    expect(demo.locator(".changed", has_text="Levéo")).to_have_count(3)
+    expect(demo.locator(".changed").first).to_have_attribute("title", "Heard: le vélo")
+    demo.keyboard.press("Control+z")
+    expect(demo.locator("#pending")).to_have_text("7 to check")
+    expect(demo.locator(".changed")).to_have_count(0)
+    demo.keyboard.press("Control+Shift+z")
+    expect(demo.locator(".changed", has_text="Levéo")).to_have_count(3)
+
+
+def test_everything_can_be_reviewed_from_the_keyboard(demo):
+    for left in range(6, 0, -1):
+        demo.keyboard.press("y" if left % 2 else "x")
+        expect(demo.locator("#pending")).to_have_text(f"{left} to check")
+    demo.keyboard.press("y")
+    expect(demo.locator("#pending")).to_have_text("Reviewed")
+
+
+def test_a_word_corrected_by_hand_teaches_the_vocabulary(demo):
+    demo.locator(".word", has_text="croissants").first.dblclick()
+    demo.locator("dialog input").fill("croissants chauds,")
+    demo.locator("dialog").get_by_role("button", name="Save").click()
+    demo.locator("dialog").get_by_role("button", name="Yes, remember").click()
+    expect(demo.locator(".changed")).to_have_text("croissants chauds,")
+    demo.click("[data-view=lexicon]")
+    expect(demo.locator(".row", has_text="croissants chauds")).to_contain_text("“croissants”")
+
+
+def test_a_change_made_elsewhere_is_not_overwritten(demo):
+    other = demo.context.new_page()
+    other.goto(demo.url)
+    expect(other.locator("#pending")).to_have_text("7 to check")
+    other.keyboard.press("y")
+    expect(other.locator("#pending")).to_have_text("6 to check")
+    demo.keyboard.press("x")
+    expect(demo.locator("#feedback")).to_contain_text("changed in another window")
+    expect(demo.locator("#pending")).to_have_text("6 to check")
+    expect(demo.locator(".changed")).to_have_count(1)
+
+
+def test_speaker_name_with_quotes(page):
+    drop(page, "meeting.mp3")
+    page.get_by_role("button", name="Voice 1").click()
+    page.locator("dialog input").fill('Jean <b>"JJ"</b> Dupont')
+    page.locator("dialog").get_by_role("button", name="Save").click()
+    expect(page.locator(".speaker")).to_have_text('Jean <b>"JJ"</b> Dupont')
+    drop(page, "other.mp3")  # a name belongs to one recording
+    shows(page, "Words of other.mp3")
+    expect(page.locator(".speaker")).to_have_text("Voice 1")
+
+
+def test_a_passage_given_to_the_other_voice(demo):
+    first = demo.locator(".turn .speaker").first
+    before = first.inner_text()
+    first.click()
+    demo.locator("dialog .option").first.click()
+    expect(demo.locator(".turn .speaker").first).not_to_have_text(before)
+
+
+# --- report ---
+
+def test_a_failed_report_can_be_retried(page, monkeypatch):
+    drop(page, "meeting.mp3")
+    shows(page, "Words of meeting.mp3")
+    page.click("[data-view=brief]")
+    model(monkeypatch, error="provider died")
+    page.get_by_role("button", name="Write the report").click()
+    order(page)
+    shows(page, "provider died")
+    model(monkeypatch, *REPORT)
+    page.get_by_role("button", name="Write the report").click()
+    order(page)
+    shows(page, "All good")
+    expect(page.locator("#content .error")).to_have_count(0)
+    expect(page.locator("#title")).to_have_text("A call")
+    page.click("#export")
+    with page.expect_download() as dl:
+        page.click("[data-export=md]")
+    assert "- All good [00:00]" in dl.value.path().read_text("utf-8")
+
+
+def test_without_a_local_model_nothing_is_sent(page, monkeypatch):
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+
+    async def none():
+        return None
+    monkeypatch.setattr(workspace, "installed_models", none)
+    drop(page, "meeting.mp3")
+    shows(page, "Words of meeting.mp3")
+    page.click("[data-view=brief]")
+    page.get_by_role("button", name="Write the report").click()
+    expect(page.locator("dialog")).to_contain_text("Ollama is not responding")
+    expect(page.locator("dialog .primary")).to_be_disabled()
+
+
+def test_the_screen_is_wholly_translated(demo):
+    for view in ("text", "brief", "lexicon"):
+        demo.click(f"[data-view={view}]")
+        demo.wait_for_timeout(200)
+        labels = demo.evaluate("""() => [...document.querySelectorAll('header button, #review *, h2, #content button.primary, #content label')]
+            .flatMap(n => [n.title, n.childElementCount ? '' : n.textContent])""")
+        assert not {"Texte", "Compte rendu", "Décisions", "Vocabulaire", "Ajouter", "Modifier un mot"} & set(labels)
+
+
+def test_an_agreement_is_only_for_the_recording_on_screen(page, monkeypatch):
+    drop(page, "first.mp3", "second.mp3")
+    expect(row(page, "second").locator(".state")).to_have_text("Ready")
+    model(monkeypatch, *REPORT)
+    ids = {j.filename: j.id for j in jobs.values()}
+    page.click(f"[data-id='{ids['first.mp3']}']")
+    shows(page, "Words of first.mp3")
+    page.evaluate("""() => { const real = window.fetch; window.asked = []; window.fetch = async (u, o) => {
+        if (String(u).endsWith('/report')) window.asked.push(u);
+        const r = await real(u, o);
+        if (o?.method === 'PUT') { await new Promise(ok => setTimeout(ok, 900)); window.late = true; }
+        return r; } }""")
+    page.click("[data-view=brief]")
+    page.get_by_role("button", name="Write the report").click()
+    order(page)
+    home(page)
+    page.click(f"[data-id='{ids['second.mp3']}']")
+    shows(page, "Words of second.mp3")
+    page.wait_for_function("window.late")
+    page.wait_for_timeout(300)
+    assert page.evaluate("window.asked") == []
+
+
+# --- vocabulary ---
+
+def test_a_glossary_is_pasted_and_used(page):
+    page.get_by_role("button", name="Vocabularies").click()
+    page.get_by_role("button", name="Import a glossary").click()
+    page.locator("dialog textarea").fill("| heard | means |\n|---|---|\n| Words | Swords |")
+    expect(page.locator(".preview")).to_have_text("Words → Swords")
+    page.locator("dialog").get_by_role("button", name="Import").click()
+    expect(page.locator(".row")).to_contain_text("Swords")
+    home(page)
+    drop(page, "meeting.mp3")
+    expect(page.locator("#pending")).to_have_text("1 to check")
+    page.get_by_role("button", name="Yes").click()
+    shows(page, "Swords of meeting.mp3")

@@ -9,21 +9,21 @@
 
 [![MIT](https://img.shields.io/badge/license-MIT-141414)](LICENSE)
 
-Record a call from your browser, or drop in a recording of a meeting or an interview. You get the text with each speaker named, then an analysis you choose: summary, action items, what the customer is really struggling with. In French or English.
+Record a call from your browser, or drop in a recording. saidwhat writes the text with each speaker named, points at the names it probably misheard, and turns the conversation into a report where **every line plays the sentence it comes from**. In French or English.
 
-![The saidwhat dashboard: the transcript on the left with each speaker named, the analysis on the right](.github/assets/dashboard.png)
+![The review screen: the text with each voice, three doubtful names in orange, and the sound of the whole conversation underneath](.github/assets/review.png)
 
-<sub>The real interface, showing the fictional interview from <code>fixtures/</code>. The analysis was written by Claude with the <code>user_pain_extraction</code> pattern.</sub>
+<sub>The real interface, on the fictional example it ships with: click <b>Open the fictional example</b>, no GPU and no key needed.</sub>
 
-- **The audio stays with you.** Transcription and speaker detection run on your GPU, with [WhisperX](https://github.com/m-bain/whisperX) and [pyannote](https://huggingface.co/pyannote/speaker-diarization-3.1).
-- **You choose where the analysis runs.** On your machine with [Ollama](https://ollama.com), or through [OpenRouter](https://openrouter.ai), in which case the transcript text is sent there.
-- **An analysis is a text file.** Write your own in Markdown and drop it in a folder, an idea borrowed from [Fabric](https://github.com/danielmiessler/fabric).
-- **It answers with your context.** A profile says who you are and what you are building, and the analysis takes it into account.
-- **Everything can be exported**: TXT, SRT subtitles, JSON.
+- **It knows the names it gets wrong.** Speech models write "le vélo" for the company Levéo, every time. Teach a name once: saidwhat finds the other places by spelling and by sound, you listen, and accept them one by one or all together.
+- **Nothing changes behind your back.** What the machine heard is kept as is. Your corrections are a separate list, visible in the text, and all of them can be undone.
+- **The report has evidence.** Summary, decisions, actions, open questions: each line cites its sentences, a second pass checks them, and what does not hold is set apart. Ask your own questions the same way.
+- **The sound stays with you**, and so does the text unless you say otherwise. Transcription runs on your GPU with [WhisperX](https://github.com/m-bain/whisperX) and [pyannote](https://huggingface.co/pyannote/speaker-diarization-3.1). See [100 % local](#100--local).
+- **You can take everything out**: Markdown, TXT, SRT subtitles, JSON, MP3.
 
-> En français : l'interface est bilingue (bouton FR | EN), et le [document de conception](DESIGN.md) est en français.
+![The report: each decision and action with the moment it was said](.github/assets/report.png)
 
-> **Being rebuilt.** A correction screen that learns your names and your jargon, and newer speech models are on their way. What is here today works, and is tested.
+> En français : l'interface est bilingue (bouton FR / EN en haut à droite) et les messages aussi.
 
 ## Quick start (Docker)
 
@@ -35,7 +35,7 @@ docker run --rm --gpus all nvidia/cuda:12.6.0-base-ubuntu22.04 nvidia-smi   # sa
 # 2. Get the code and configure secrets
 git clone https://github.com/amnitech/saidwhat.git
 cd saidwhat
-cp .env.example .env        # then edit .env: HF_TOKEN=..., OPENROUTER_API_KEY=...
+cp .env.example .env        # then edit .env: HF_TOKEN=... (the OpenRouter key is optional)
 
 # 3. Run
 docker compose up --build
@@ -49,25 +49,64 @@ Click **Record a call**, share your **entire screen with its audio**, and talk. 
 
 - Works in **Chrome and Edge on a computer**. Firefox and Safari don't share the computer's sound: use *Microphone only* there.
 - **Wear a headset**, or your microphone hears the others too. Repeated passages are removed, and the transcript says so.
-- Keep the page open: the recording is sent when you stop. **Tell the participants** they are being recorded.
+- If the tab closes or the browser crashes, the home page offers the recording again: a copy is kept in the browser every second until the server has it.
+- **Tell the participants** they are being recorded.
 - Open the app at `http://localhost:8501`: browsers refuse the microphone on a plain `http://` network address.
+
+## 100 % local
+
+Three programs do the work, and all three can run on your machine:
+
+| Step | What runs | Where |
+|---|---|---|
+| Speech to text | Whisper `large-v3`, through WhisperX | Always on your machine |
+| Who is speaking | pyannote 3.1 | Always on your machine |
+| Report, questions, titles | A language model | Your machine with **Ollama**, or online with OpenRouter if you choose it |
+
+To write reports without anything leaving:
+
+```bash
+# Ollama on the same computer: https://ollama.com
+ollama pull magistral        # 14 GB, wants about 16 GB of VRAM; a smaller model works, with weaker reports
+```
+
+or the Ollama that comes with Compose: put `OLLAMA_URL=http://ollama:11434` in `.env`, then
+
+```bash
+docker compose --profile ollama up --build -d
+docker compose exec ollama ollama pull magistral
+```
+
+Leave `OPENROUTER_API_KEY` empty and there is nowhere else to go. The Hugging Face token is only used to download the speaker model, the first time.
+
+With an OpenRouter key, the screen still asks **each time** who reads the text, with your own machine first. saidwhat never switches to the online service on its own: if Ollama is off, it says so. Without any language model, everything else works.
+
+From Docker, the container reaches an Ollama on the host at `http://host.docker.internal:11434`. On Linux, Ollama must then listen beyond 127.0.0.1 (`OLLAMA_HOST=0.0.0.0`, and firewall it).
+
+## The vocabulary
+
+One list of names per subject: a client, a project, a company. Fill it by correcting a word in a text, or paste a glossary you already have (a Markdown table `heard | means`, a CSV, arrows, or one name per line).
+
+A proposal is never applied by itself, and common words come with a warning: "cloud" may really be a cloud. Refuse the same one in two places and it stops asking.
 
 ## How it works
 
 ```
-upload (.mp3 .m4a .wav .mp4 .mkv …)
+browser recorder (two tracks)  or  file (.mp3 .m4a .wav .mp4 .mkv …)
    │
    ▼
-ffmpeg (video → audio) ─► WhisperX transcribe ─► align ─► pyannote diarize
-                                                              │
-                         output/jobs/<job_id>/transcript.{txt,srt,json}
-                                                              │
-   pattern (system.md) + profile (optional) + transcript ─────┘
+WhisperX transcribes ─► aligns each word ─► pyannote separates the voices
    │
    ▼
-OpenRouter (Claude & others)  or  local Ollama ─► streamed to the UI (SSE)
-                                                ─► output/jobs/<job_id>/analyses/*.md
+transcript.json            what the machine heard, never modified
+   + review.json           your decisions, in order: this is what undo goes through
+   + vocabulary            finds what is still to check, recomputed each time
+   │
+   ▼
+the text on screen, the exports, the report (brief.json, each line with its evidence)
 ```
+
+Everything is a plain file in `output/jobs/<job_id>/`. No database, no account, no telemetry.
 
 ## Requirements
 
@@ -76,7 +115,7 @@ OpenRouter (Claude & others)  or  local Ollama ─► streamed to the UI (SSE)
 - A **Hugging Face token** for speaker diarization. Accept the model terms first:
   [speaker-diarization-3.1](https://huggingface.co/pyannote/speaker-diarization-3.1) and
   [segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0). Without it, transcription still works but speakers aren't detected.
-- For AI analysis: an **[OpenRouter](https://openrouter.ai/keys) API key** and/or a local **[Ollama](https://ollama.com)** (see [Analysis providers](#analysis-providers)).
+- For reports: a local **[Ollama](https://ollama.com)**, or an [OpenRouter](https://openrouter.ai/keys) key (see [100 % local](#100--local)).
 
 ## Run without Docker
 
@@ -86,44 +125,17 @@ source venv/bin/activate
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8501
 ```
 
-## Analysis providers
-
-Each pattern declares its provider in `patterns/<name>/pattern.yaml`:
-
-| Pattern | Default provider | What it does |
-|---|---|---|
-| `summarize_meeting` | Ollama (`magistral`) | Structured summary: key points, decisions, next steps |
-| `extract_tasks` | Ollama (`magistral`) | Action items, decisions, deadlines |
-| `clean_transcript` | Ollama (`magistral`) | Remove hesitations and repetitions, keep meaning |
-| `strategic_reframe` | OpenRouter | Re-read the conversation through your profile's vision |
-| `competitive_teardown` | OpenRouter | Strengths, weaknesses and positioning vs. a competitor |
-| `user_pain_extraction` | OpenRouter | Real user pains vs. stated wishes |
-
-- If OpenRouter fails, OpenRouter patterns fall back to Ollama.
-- **Ollama patterns have no fallback.** If you don't run Ollama, set `provider: openrouter` (or `auto`, which uses `ai.default_provider` from `config.yaml`) in those three `pattern.yaml` files.
-- **Ollama options:**
-  - *On the host*: works out of the box without Docker (`http://localhost:11434`). From Docker, the container reaches the host at `http://host.docker.internal:11434`; on Linux, Ollama must listen beyond 127.0.0.1 (e.g. `OLLAMA_HOST=0.0.0.0`, firewall it).
-  - *Bundled container*: set `OLLAMA_URL=http://ollama:11434` in `.env`, then
-    `docker compose --profile ollama up --build` and `docker compose exec ollama ollama pull magistral`.
-
 ## Configuration
 
 | Where | What |
 |---|---|
 | `.env` | `HF_TOKEN`, `OPENROUTER_API_KEY`, optional `OLLAMA_URL` (overrides `ai.ollama.url`) |
 | `config.yaml` → `whisper` | model, device, compute type, **default transcription language** (`fr` / `en` / `auto`), diarization |
-| `config.yaml` → `ai` | default provider, OpenRouter model, Ollama URL and model |
-| `config.yaml` → `patterns`, `profiles` | default pattern and profile |
+| `config.yaml` → `ai` | default OpenRouter model, Ollama URL and model |
 
-## Writing your own patterns and profiles
+## Patterns, through the API
 
-**Pattern**: create `patterns/<name>/` with
-- `system.md`: the system prompt. The transcript is appended to the user message.
-- `pattern.yaml`: `name`, `description`, `provider` (`openrouter` / `ollama` / `auto`), `model`, `requires_profile`, …
-
-Copy an existing pattern as a starting point.
-
-**Profile**: use **New profile** in the UI, or copy `profiles/TEMPLATE.yaml.example`. `profiles/exemple-fondateur.yaml` is a fictional worked example. Sample transcripts to try patterns on are in `fixtures/`.
+Before the report existed, analyses were *patterns*: a prompt in `patterns/<name>/system.md`, an idea borrowed from [Fabric](https://github.com/danielmiessler/fabric), with an optional profile of who you are in `profiles/`. They are no longer on screen, except the analyses you already have, which stay readable under the report. They still run with `POST /api/jobs/{id}/analyze`. Each `pattern.yaml` names its provider: the three that say `openrouter` send the text online, and fall back to Ollama if that fails.
 
 ## Command-line transcription
 
@@ -141,12 +153,14 @@ The dashboard is a thin client over a small FastAPI API (interactive docs at `/d
 |---|---|
 | `POST /api/upload?language=fr\|en\|auto&diarize=true&min_speakers=&max_speakers=` | Upload a file (multipart `file`, plus an optional `mic` track, max 2 GB) and start transcription |
 | `GET /api/jobs`, `GET /api/jobs/{id}`, `DELETE /api/jobs/{id}` | List, inspect, delete jobs (`?delete_files=true&delete_audio=true` also erases the transcript, the analyses and the imported audio) |
-| `GET /api/jobs/{id}/stream` | Server-sent events: status, progress, analysis chunks |
-| `PATCH /api/jobs/{id}/speakers` | Rename speakers (`{"SPEAKER_00": "Alice"}`) |
-| `POST /api/jobs/{id}/analyze` | Run a pattern (`pattern`, `profile`, optional `angle_override`) |
-| `GET /api/jobs/{id}/download/{txt\|srt\|json}` | Download the transcript |
-| `GET /api/jobs/{id}/analyses`, `GET`/`DELETE /api/jobs/{id}/analyses/{analysis_id}` | Analysis history |
-| `GET /api/patterns`, `GET /api/profiles`, `POST /api/profiles`, `GET /api/config`, `GET /api/providers` | Metadata, and whether each analysis provider can answer |
+| `POST /api/jobs/{id}/retry` | Transcribe again a recording that failed |
+| `GET /api/library` | The list, with what is left to check |
+| `GET`, `POST /api/jobs/{id}/review` | Read the text and its doubts; add, undo or redo a decision (`rev` protects against two windows) |
+| `PATCH /api/jobs/{id}/title`, `/speakers`, `/vocabulary` | Title, names of the voices, subject |
+| `POST /api/jobs/{id}/report` | Write the report, or answer a `question`. `provider` is required: `ollama` or `openrouter` |
+| `GET /api/jobs/{id}/markdown`, `/download/{txt\|srt\|json}`, `/audio` | Exports |
+| `GET`, `POST /api/vocabularies`, `POST /api/vocabularies/{id}/terms` | Vocabularies |
+| `GET /api/jobs/{id}/stream`, `POST /api/jobs/{id}/analyze`, `GET /api/patterns`, `/api/profiles` | Progress events and patterns |
 
 ## Security
 
@@ -167,21 +181,25 @@ python -m pytest -q
 The tests don't need a GPU or the Whisper models. Transcription is faked where needed. `tests/browser` drives the real interface in Chromium.
 
 ```
-app/            FastAPI backend (main.py), transcriber, analyzer, provider runners, static UI
+app/main.py     upload, queue, files        app/workspace.py  review, vocabulary, report
+app/words.py    finds misheard names         app/brief.py      report with evidence
+app/static/     the interface, plain JavaScript, no build step
 patterns/       analysis patterns (system.md + pattern.yaml)
 profiles/       user profiles (YAML)
 fixtures/       fictional sample transcripts (FR / EN)
 tests/          pytest suite
 transcribe.py   standalone CLI
-DESIGN.md       design document (French)
+DESIGN.md       first design document (French, partly superseded)
 ```
 
 ## Status and known limitations
 
 - The Docker setup has been validated against the Compose spec but not yet smoke-tested end-to-end on a fresh GPU host. Please open an issue if `docker compose up` doesn't work for you.
 - Transcription languages are limited to French and English (plus auto-detect) in the UI, although Whisper supports many more.
-- Server error messages and some log/progress text are still in French.
+- Names are matched against your vocabulary, not guessed: a name nobody taught it is not flagged. The sound rules are made for French first.
+- The sound rules and the reports have been tried on short conversations. Long ones are read in several parts.
+- Server logs are partly in French.
 
 ## License
 
-[MIT](LICENSE). Built by [Pierre Lanoy](https://amnitech.xyz). The models have their own terms: accept those of pyannote on Hugging Face before use.
+[MIT](LICENSE). Built by [Pierre Lanoy](https://amnitech.xyz). The models have their own terms: accept those of pyannote on Hugging Face before use. The example's synthetic voices are UPMC voices, CC BY-SA 4.0 (`app/demo/CREDITS.txt`).
