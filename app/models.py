@@ -20,9 +20,12 @@ class JobStatus(str, Enum):
 
 
 class Analysis(BaseModel):
+    id: str = ""  # file stem once stored
     pattern: str
     profile: str = ""
-    status: str = "pending"
+    status: str = "pending"  # pending | running | done | incomplete | error
+    error: str | None = None
+    note: str | None = None  # e.g. another provider answered
     output_path: str | None = None
     content: str = ""
 
@@ -46,6 +49,7 @@ class Job(BaseModel):
     speakers: dict[str, str] = Field(default_factory=dict)
     analyses: list[Analysis] = Field(default_factory=list)
     error: str | None = None
+    warnings: list[str] = Field(default_factory=list)  # partial failures, e.g. no speakers
 
 
 class UploadResponse(BaseModel):

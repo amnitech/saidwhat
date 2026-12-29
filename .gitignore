@@ -8,3 +8,10 @@ __pycache__/
 venv/
 whisper-env/
 .env
+.venv/
+
+# Profiles you create describe you and your projects: they stay on your machine.
+profiles/*
+!profiles/default.yaml
+!profiles/exemple-fondateur.yaml
+!profiles/TEMPLATE.yaml.example

@@ -140,13 +140,17 @@ def _get_diarization_pipeline(config: Config):
         return None
 
 
+def extracted_wav(project_dir: Path, name: str) -> Path:
+    return project_dir / "input" / "audio" / f"_extracted_{name}.wav"
+
+
 def _extract_audio(video_path: Path, project_dir: Path, job_id: str | None = None) -> Path:
     """Extract audio from video via ffmpeg, returns path to temp WAV.
 
     The temp name uses the job id when available so two videos sharing a
     filename never clobber each other's extracted audio.
     """
-    tmp_wav = project_dir / "input" / "audio" / f"_extracted_{job_id or video_path.stem}.wav"
+    tmp_wav = extracted_wav(project_dir, job_id or video_path.stem)
     tmp_wav.parent.mkdir(parents=True, exist_ok=True)
     if tmp_wav.exists():
         tmp_wav.unlink()
@@ -169,11 +173,30 @@ def _transcribe_sync(
     job_id: str | None = None,
     language: str | None = None,
 ) -> dict:
-    """Synchronous transcription — runs in thread pool."""
+    """Synchronous transcription, runs in a thread pool. Whatever happens, the
+    sound extracted from a video does not outlive the call."""
+    try:
+        return _transcribe_audio(file_path, config, on_progress, on_stage, diarize,
+                                 min_speakers, max_speakers, job_id, language)
+    finally:
+        if file_path.suffix.lower() in VIDEO_EXTS:
+            extracted_wav(config.project_dir, job_id or file_path.stem).unlink(missing_ok=True)
+
+
+def _transcribe_audio(
+    file_path: Path,
+    config: Config,
+    on_progress: Callable[[int, int, str], None] | None = None,
+    on_stage: Callable[[str], None] | None = None,
+    diarize: bool = False,
+    min_speakers: int | None = None,
+    max_speakers: int | None = None,
+    job_id: str | None = None,
+    language: str | None = None,
+) -> dict:
     project_dir = config.project_dir
     is_video = file_path.suffix.lower() in VIDEO_EXTS
     audio_path = _extract_audio(file_path, project_dir, job_id) if is_video else file_path
-    extracted = is_video
 
     model = _get_model(config)
     requested_lang = resolve_language(language, config)
@@ -192,6 +215,7 @@ def _transcribe_sync(
 
     t0 = time.time()
     speakers_found: dict[str, str] = {}
+    warnings: list[str] = []
 
     if _use_whisperx:
         # ---- WhisperX pipeline ----
@@ -230,7 +254,14 @@ def _transcribe_sync(
                 on_stage("diarizing")
 
             pipeline = _get_diarization_pipeline(config)
-            if pipeline is not None:
+            if pipeline is None:
+                warnings.append(
+                    "Locuteurs non détectés : aucun jeton Hugging Face (HF_TOKEN) n'est configuré."
+                    if not os.environ.get("HF_TOKEN") else
+                    "Locuteurs non détectés : le modèle n'a pas pu être chargé. Vérifie que ses "
+                    "conditions sont acceptées sur Hugging Face. Détail dans le journal du serveur."
+                )
+            else:
                 try:
                     diarize_segments = pipeline(
                         audio,
@@ -243,8 +274,11 @@ def _transcribe_sync(
                         spk = seg.get("speaker")
                         if spk and spk not in speakers_found:
                             speakers_found[spk] = ""
-                except Exception:
+                    if not speakers_found:
+                        warnings.append("Aucun locuteur trouvé dans cet enregistrement.")
+                except Exception as exc:
                     logger.exception("Diarization failed, continuing without speaker labels")
+                    warnings.append(f"Locuteurs non détectés : {str(exc) or type(exc).__name__}")
 
         # Write outputs
         segments_data = []
@@ -271,6 +305,8 @@ def _transcribe_sync(
     else:
         # ---- Faster-whisper fallback (no diarization) ----
         prompt = _INITIAL_PROMPTS.get(requested_lang)
+        if diarize:
+            warnings.append("Locuteurs non détectés : whisperx n'est pas installé.")
 
         segments_gen, info = model.transcribe(
             str(audio_path),
@@ -342,15 +378,12 @@ def _transcribe_sync(
             "json_path": str(json_path),
         }
 
+    meta["warnings"] = warnings
     if job_id:
         meta["job_id"] = job_id
 
     with open(json_path, "w", encoding="utf-8") as f:
         json.dump(meta, f, ensure_ascii=False, indent=2)
-
-    # Clean up extracted audio
-    if extracted and audio_path.exists():
-        audio_path.unlink()
 
     return meta
 

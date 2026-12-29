@@ -15,11 +15,16 @@ from app.patterns import Pattern
 from app.profiles import Profile
 
 
+def _is_plain_name(name: str) -> bool:
+    """Names come from the network: they must not walk out of their folder."""
+    return bool(name) and not name.startswith(".") and not set(name) & set("/\\\0")
+
+
 def find_pattern(name: str, config: Config) -> Path:
     """Locate a pattern directory by name under patterns/."""
     patterns_dir = config.project_dir / "patterns"
     path = patterns_dir / name
-    if path.is_dir() and (path / "system.md").is_file():
+    if _is_plain_name(name) and path.is_dir() and (path / "system.md").is_file():
         return path
     raise FileNotFoundError(f"Pattern '{name}' introuvable dans {patterns_dir}")
 
@@ -29,7 +34,7 @@ def find_profile(name: str, config: Config) -> Path:
     profiles_dir = config.project_dir / "profiles"
     # Try exact filename first, then with .yaml extension
     for candidate in [profiles_dir / name, profiles_dir / f"{name}.yaml"]:
-        if candidate.is_file():
+        if _is_plain_name(name) and candidate.is_file():
             return candidate
     raise FileNotFoundError(f"Profile '{name}' introuvable dans {profiles_dir}")
 
@@ -84,7 +89,11 @@ async def run_analysis(
     if provider == "auto":
         provider = config.ai["default_provider"]
 
+    if provider not in ("openrouter", "ollama"):
+        raise RuntimeError(f"Fournisseur inconnu pour '{pattern_name}' : {provider!r}")
+
     if provider == "openrouter":
+        started = False
         try:
             async for chunk in stream_openrouter(
                 user_prompt=user_prompt,
@@ -92,10 +101,13 @@ async def run_analysis(
                 model=pattern.model,
                 base_url=config.ai["openrouter"]["base_url"],
             ):
+                started = True
                 yield {"type": "chunk", "text": chunk}
             yield {"type": "done"}
             return
         except RuntimeError as exc:
+            if started:
+                raise  # never glue two providers' answers together
             yield {"type": "warning", "message": f"OpenRouter indisponible ({exc}), fallback Ollama..."}
             provider = "ollama"
 

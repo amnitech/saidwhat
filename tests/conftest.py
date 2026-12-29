@@ -1,27 +1,22 @@
 """Shared test fixtures."""
+import os
 import shutil
 
 import pytest
 
-from app.config import PROJECT_DIR
+# Starlette's TestClient calls itself "testserver".
+os.environ["SAIDWHAT_HOSTS"] = "testserver"
+
+from app.config import PROJECT_DIR, get_config  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
-def _cleanup_real_input_dirs():
-    """Remove anything a test uploads into the real input/{audio,video}/.
-
-    Some API tests post to /api/upload without isolating project_dir; since
-    every upload now gets its own input/{type}/{job_id}/ folder, leftovers
-    would otherwise accumulate across runs.
-    """
-    dirs = [PROJECT_DIR / "input" / "audio", PROJECT_DIR / "input" / "video"]
-    before = {d: set(d.iterdir()) if d.is_dir() else set() for d in dirs}
-    yield
-    for d, existing in before.items():
-        if not d.is_dir():
-            continue
-        for entry in set(d.iterdir()) - existing:
-            if entry.is_dir():
-                shutil.rmtree(entry, ignore_errors=True)
-            else:
-                entry.unlink(missing_ok=True)
+def project(monkeypatch, tmp_path):
+    """Every test works in its own project folder, never in the real one."""
+    root = tmp_path / "project"
+    root.mkdir()
+    shutil.copytree(PROJECT_DIR / "patterns", root / "patterns")
+    shutil.copytree(PROJECT_DIR / "profiles", root / "profiles")
+    (root / "app").symlink_to(PROJECT_DIR / "app")
+    monkeypatch.setattr(get_config(), "project_dir", root)
+    return root

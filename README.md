@@ -23,6 +23,8 @@ Drop in a recording of a meeting or an interview. You get the text with each spe
 
 > En français : l'interface est bilingue (bouton FR | EN), et le [document de conception](DESIGN.md) est en français.
 
+> **Being rebuilt.** The recorder, a correction screen that learns your names and your jargon, and newer speech models are on their way. What is here today works, and is tested.
+
 ## Quick start (Docker)
 
 ```bash
@@ -129,26 +131,31 @@ The dashboard is a thin client over a small FastAPI API (interactive docs at `/d
 | Method & path | Purpose |
 |---|---|
 | `POST /api/upload?language=fr\|en\|auto&diarize=true&min_speakers=&max_speakers=` | Upload a file (multipart `file`, max 2 GB) and start transcription |
-| `GET /api/jobs`, `GET /api/jobs/{id}`, `DELETE /api/jobs/{id}` | List, inspect, delete jobs |
+| `GET /api/jobs`, `GET /api/jobs/{id}`, `DELETE /api/jobs/{id}` | List, inspect, delete jobs (`?delete_files=true&delete_audio=true` also erases the transcript, the analyses and the imported audio) |
 | `GET /api/jobs/{id}/stream` | Server-sent events: status, progress, analysis chunks |
 | `PATCH /api/jobs/{id}/speakers` | Rename speakers (`{"SPEAKER_00": "Alice"}`) |
 | `POST /api/jobs/{id}/analyze` | Run a pattern (`pattern`, `profile`, optional `angle_override`) |
 | `GET /api/jobs/{id}/download/{txt\|srt\|json}` | Download the transcript |
 | `GET /api/jobs/{id}/analyses`, `GET`/`DELETE /api/jobs/{id}/analyses/{analysis_id}` | Analysis history |
-| `GET /api/patterns`, `GET /api/profiles`, `POST /api/profiles`, `GET /api/config` | Metadata |
+| `GET /api/patterns`, `GET /api/profiles`, `POST /api/profiles`, `GET /api/config`, `GET /api/providers` | Metadata, and whether each analysis provider can answer |
 
 ## Security
 
 saidwhat has **no authentication**. Docker Compose publishes it on `127.0.0.1` only. Don't expose it on a network without putting an authenticating reverse proxy in front: anyone who can reach it can upload files and spend your OpenRouter credit.
 
+It only answers to `localhost` and `127.0.0.1`, and refuses requests coming from other websites open in your browser. Behind a proxy or on another host name, list the names it should accept: `SAIDWHAT_HOSTS=transcripts.example.lan`. The proxy must forward `Host` and `X-Forwarded-Proto`.
+
+Profiles you create stay on your machine: git and the Docker image ignore them.
+
 ## Development
 
 ```bash
-pip install -r requirements.txt pytest
+pip install -r requirements.txt -r requirements-dev.txt
+playwright install chromium
 python -m pytest -q
 ```
 
-The tests don't need a GPU or the Whisper models. Transcription is faked where needed.
+The tests don't need a GPU or the Whisper models. Transcription is faked where needed. `tests/browser` drives the real interface in Chromium.
 
 ```
 app/            FastAPI backend (main.py), transcriber, analyzer, provider runners, static UI

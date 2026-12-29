@@ -26,7 +26,8 @@ async def stream_openrouter(
 ) -> AsyncIterator[str]:
     """Yield incremental text deltas from an OpenRouter chat completion.
 
-    Raises RuntimeError on missing key, connection errors, or API errors.
+    Raises RuntimeError on a missing key, a network or API error, and on an
+    answer that is empty or cut: a partial answer must never pass for a full one.
     """
     key = api_key or os.environ.get("OPENROUTER_API_KEY")
     if not key:
@@ -54,6 +55,8 @@ async def stream_openrouter(
         "X-Title": "saidwhat",
     }
 
+    finish: str | None = None
+    got_text = False
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(timeout)) as client:
             async with client.stream("POST", url, json=payload, headers=headers) as response:
@@ -69,19 +72,37 @@ async def stream_openrouter(
                         continue
                     data = line[len("data:"):].strip()
                     if data == "[DONE]":
+                        finish = finish or "stop"
                         break
                     try:
                         event = json.loads(data)
-                    except json.JSONDecodeError:
-                        continue
+                    except json.JSONDecodeError as exc:
+                        raise RuntimeError("Réponse illisible de OpenRouter.") from exc
+                    if event.get("error"):
+                        err = event["error"]
+                        message = err.get("message") if isinstance(err, dict) else err
+                        raise RuntimeError(f"OpenRouter a interrompu la réponse : {message}")
                     choices = event.get("choices") or []
                     if not choices:
                         continue
+                    finish = choices[0].get("finish_reason") or finish
                     delta = choices[0].get("delta") or {}
                     chunk = delta.get("content")
                     if chunk:
+                        got_text = True
                         yield chunk
     except httpx.ConnectError as exc:
         raise RuntimeError(
             f"Impossible de se connecter à OpenRouter ({base_url})."
         ) from exc
+    except httpx.TimeoutException as exc:
+        raise RuntimeError("OpenRouter n'a pas répondu à temps.") from exc
+    except httpx.HTTPError as exc:
+        raise RuntimeError(f"Connexion à OpenRouter perdue ({type(exc).__name__}).") from exc
+
+    if finish == "length":
+        raise RuntimeError("Réponse coupée : limite de longueur du modèle atteinte.")
+    if finish is None or finish in ("error", "content_filter"):
+        raise RuntimeError(f"Réponse d'OpenRouter interrompue ({finish or 'fin manquante'}).")
+    if not got_text:
+        raise RuntimeError("OpenRouter a renvoyé une réponse vide.")

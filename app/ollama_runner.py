@@ -22,7 +22,8 @@ async def stream_ollama(
 ) -> AsyncIterator[str]:
     """Yield incremental text deltas from an Ollama /api/generate call.
 
-    Raises RuntimeError on connection or API errors.
+    Raises RuntimeError on a network or API error, and on an answer that is
+    empty or cut: a partial answer must never pass for a full one.
     """
     url = f"{base_url.rstrip('/')}/api/generate"
     payload = {
@@ -32,6 +33,9 @@ async def stream_ollama(
         "stream": True,
     }
 
+    finished = False
+    reason: str | None = None
+    got_text = False
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(timeout)) as client:
             async with client.stream("POST", url, json=payload) as response:
@@ -46,15 +50,30 @@ async def stream_ollama(
                         continue
                     try:
                         event = json.loads(raw_line)
-                    except json.JSONDecodeError:
-                        continue
+                    except json.JSONDecodeError as exc:
+                        raise RuntimeError("Réponse illisible de Ollama.") from exc
+                    if event.get("error"):
+                        raise RuntimeError(f"Ollama a interrompu la réponse : {event['error']}")
                     chunk = event.get("response", "")
                     if chunk:
+                        got_text = True
                         yield chunk
                     if event.get("done", False):
+                        finished, reason = True, event.get("done_reason")
                         break
     except httpx.ConnectError as exc:
         raise RuntimeError(
             f"Impossible de se connecter à Ollama ({base_url}). "
             f"Vérifie que le serveur est lancé : ollama serve"
         ) from exc
+    except httpx.TimeoutException as exc:
+        raise RuntimeError("Ollama n'a pas répondu à temps.") from exc
+    except httpx.HTTPError as exc:
+        raise RuntimeError(f"Connexion à Ollama perdue ({type(exc).__name__}).") from exc
+
+    if not finished:
+        raise RuntimeError("Réponse d'Ollama interrompue avant la fin.")
+    if reason == "length":
+        raise RuntimeError("Réponse coupée : limite de longueur du modèle atteinte.")
+    if not got_text:
+        raise RuntimeError("Ollama a renvoyé une réponse vide.")
