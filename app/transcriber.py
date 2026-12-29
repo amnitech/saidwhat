@@ -192,6 +192,7 @@ def _transcribe_sync(
 
     t0 = time.time()
     speakers_found: dict[str, str] = {}
+    warnings: list[str] = []
 
     if _use_whisperx:
         # ---- WhisperX pipeline ----
@@ -230,7 +231,14 @@ def _transcribe_sync(
                 on_stage("diarizing")
 
             pipeline = _get_diarization_pipeline(config)
-            if pipeline is not None:
+            if pipeline is None:
+                warnings.append(
+                    "Locuteurs non détectés : aucun jeton Hugging Face (HF_TOKEN) n'est configuré."
+                    if not os.environ.get("HF_TOKEN") else
+                    "Locuteurs non détectés : le modèle n'a pas pu être chargé. Vérifie que ses "
+                    "conditions sont acceptées sur Hugging Face. Détail dans le journal du serveur."
+                )
+            else:
                 try:
                     diarize_segments = pipeline(
                         audio,
@@ -243,8 +251,11 @@ def _transcribe_sync(
                         spk = seg.get("speaker")
                         if spk and spk not in speakers_found:
                             speakers_found[spk] = ""
-                except Exception:
+                    if not speakers_found:
+                        warnings.append("Aucun locuteur trouvé dans cet enregistrement.")
+                except Exception as exc:
                     logger.exception("Diarization failed, continuing without speaker labels")
+                    warnings.append(f"Locuteurs non détectés : {str(exc) or type(exc).__name__}")
 
         # Write outputs
         segments_data = []
@@ -271,6 +282,8 @@ def _transcribe_sync(
     else:
         # ---- Faster-whisper fallback (no diarization) ----
         prompt = _INITIAL_PROMPTS.get(requested_lang)
+        if diarize:
+            warnings.append("Locuteurs non détectés : whisperx n'est pas installé.")
 
         segments_gen, info = model.transcribe(
             str(audio_path),
@@ -342,6 +355,7 @@ def _transcribe_sync(
             "json_path": str(json_path),
         }
 
+    meta["warnings"] = warnings
     if job_id:
         meta["job_id"] = job_id
 

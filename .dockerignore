@@ -13,3 +13,8 @@ input/
 .pytest_cache/
 .env.*
 !.env.example
+# Private profiles never enter an image (Compose mounts ./profiles at run time).
+profiles/*
+!profiles/default.yaml
+!profiles/exemple-fondateur.yaml
+!profiles/TEMPLATE.yaml.example
