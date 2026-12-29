@@ -336,6 +336,7 @@ def _load_jobs_from_disk() -> None:
             created_at=created_at,
             file_type=file_type,
             file_path=source,
+            mic_path=data.get("mic_source") or "",
             duration_s=float(data.get("duration_s") or 0.0),
             transcript_path=txt_path,
             srt_path=srt_path,
@@ -481,6 +482,7 @@ async def _run_transcription(job_id: str) -> None:
             max_speakers=job.max_speakers,
             job_id=job.id,
             language=job.language,
+            **({"mic_path": Path(job.mic_path)} if job.mic_path else {}),
         )
         if job_id not in jobs:
             _finish_deletion(job)  # deleted while it was running
@@ -602,6 +604,7 @@ async def _analyze_job(
 @app.post("/api/upload", response_model=UploadResponse)
 async def upload_file(
     file: UploadFile = File(...),
+    mic: UploadFile | None = File(default=None, description="Second track of a recorded call: the microphone"),
     diarize: bool = Query(default=True),
     min_speakers: int | None = Query(default=None, ge=1, le=20),
     max_speakers: int | None = Query(default=None, ge=1, le=20),
@@ -650,17 +653,22 @@ async def upload_file(
     job_id = _new_job_id(config.project_dir / "output")
     job_input_dir = input_dir / job_id
     job_input_dir.mkdir(parents=True, exist_ok=False)
+    if safe_name.startswith(MIC_STEM):
+        safe_name = f"audio{safe_name}"  # that name is taken by the second track
     file_path = job_input_dir / safe_name
-    with open(file_path, "wb") as f:
-        total = 0
-        while chunk := await file.read(8192):
-            total += len(chunk)
-            if total > MAX_UPLOAD_BYTES:
-                f.close()
-                file_path.unlink(missing_ok=True)
-                shutil.rmtree(job_input_dir, ignore_errors=True)
-                raise HTTPException(status_code=413, detail="Fichier trop volumineux (max 2 Go)")
-            f.write(chunk)
+    mic_path = job_input_dir / f"{MIC_STEM}.{'mp4' if (mic.filename or '').endswith('.mp4') else 'webm'}" if mic else None
+    total = 0
+    for source, target in ((file, file_path), (mic, mic_path)):
+        if source is None:
+            continue
+        with open(target, "wb") as f:
+            while chunk := await source.read(1024 * 1024):
+                total += len(chunk)
+                if total > MAX_UPLOAD_BYTES:
+                    f.close()
+                    shutil.rmtree(job_input_dir, ignore_errors=True)
+                    raise HTTPException(status_code=413, detail="Fichier trop volumineux (max 2 Go)")
+                f.write(chunk)
 
     job = Job(
         id=job_id,
@@ -668,6 +676,7 @@ async def upload_file(
         status=JobStatus.UPLOADING,
         file_type=file_type,
         file_path=str(file_path),
+        mic_path=str(mic_path or ""),
         language=job_language,
         diarization_enabled=diarize,
         min_speakers=min_speakers,
@@ -725,6 +734,9 @@ async def delete_job(
 _pending_deletions: dict[str, tuple[bool, bool]] = {}
 
 
+MIC_STEM = "_micro"
+
+
 def _delete_job_files(job: Job) -> tuple[list[str], list[str], list[str]]:
     """Delete what the user asked for. Returns (removed, still on disk, kept)."""
     delete_files, delete_audio = _pending_deletions.get(job.id, (False, False))
@@ -738,15 +750,15 @@ def _delete_job_files(job: Job) -> tuple[list[str], list[str], list[str]]:
     if delete_audio:
         source = Path(job.file_path)
         copy = root / "input" / job.file_type / job.id / source.name
+        copies = [copy, *copy.parent.glob(f"{MIC_STEM}.*")]
         if source.parent.name == job.id:
-            if copy.is_file():
-                targets.append(copy)
+            targets += [c for c in copies if c.is_file()]
         elif source.is_file():
             kept.append(str(source))
         wav = extracted_wav(root, job.id)
         if wav.is_file():
             targets.append(wav)
-        for path in {copy, wav} & set(targets):
+        for path in {*copies, wav} & set(targets):
             try:
                 path.unlink()
             except OSError as exc:

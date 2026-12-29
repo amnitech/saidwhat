@@ -8,7 +8,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import difflib
 import os
+import re
+import shutil
 import subprocess
 import threading
 import time
@@ -172,15 +175,92 @@ def _transcribe_sync(
     max_speakers: int | None = None,
     job_id: str | None = None,
     language: str | None = None,
+    mic_path: Path | None = None,
 ) -> dict:
     """Synchronous transcription, runs in a thread pool. Whatever happens, the
     sound extracted from a video does not outlive the call."""
+    others = (file_path, config, on_progress, on_stage, diarize,
+              min_speakers, max_speakers, job_id, language)
     try:
-        return _transcribe_audio(file_path, config, on_progress, on_stage, diarize,
-                                 min_speakers, max_speakers, job_id, language)
+        if mic_path is None:
+            return _transcribe_audio(*others)
+        # Each track is written apart: only the merged call may look finished.
+        job_dir = config.project_dir / "output" / "jobs" / str(job_id)
+        tracks = job_dir / "tracks"
+        mic = _transcribe_audio(mic_path, config, job_id=job_id, language=language, out_dir=tracks / "mic")
+        call = _transcribe_audio(*others, out_dir=tracks / "call")
+        meta = _merge_tracks(call, mic, mic_path, job_dir)
+        shutil.rmtree(tracks, ignore_errors=True)
+        return meta
     finally:
-        if file_path.suffix.lower() in VIDEO_EXTS:
+        if {p.suffix.lower() for p in (file_path, mic_path) if p} & VIDEO_EXTS:
             extracted_wav(config.project_dir, job_id or file_path.stem).unlink(missing_ok=True)
+
+
+ME, OTHERS = "Moi", "Autres"
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"\w+", text.lower())
+
+
+# A word that changes the meaning is never taken for a transcription slip.
+_MEANING = set("ne pas non jamais plus rien sans si oui no not never without yes don doesn didn won can t".split())
+
+
+def _is_echo(seg: dict, others: list[dict]) -> bool:
+    """Without a headset the microphone also hears the call: the same words, in
+    the same order, while they are being said. When in doubt, it is speech."""
+    said = _words(seg["text"])
+    heard = [w for o in others if o["end"] > seg["start"] and o["start"] < seg["end"] for w in _words(o["text"])]
+    if len(said) < 4:
+        return False
+    blocks = difflib.SequenceMatcher(None, said, heard, autojunk=False).get_matching_blocks()
+    found = {i for m in blocks for i in range(m.a, m.a + m.size)}
+    extra = [w for i, w in enumerate(said) if i not in found]
+    return len(extra) <= len(said) // 8 and not any(w in _MEANING or w.isdigit() for w in extra)
+
+
+def _merge_tracks(call: dict, mic: dict, mic_path: Path, job_dir: Path) -> dict:
+    """Interleave the two tracks of a recorded call and rewrite the outputs.
+    The microphone is one known person: no model has to guess who that is."""
+    others = [{**s, "speaker": s.get("speaker") or OTHERS} for s in call["segments"]]
+    mine = [{**s, "speaker": ME} for s in mic["segments"]]
+    kept = [s for s in mine if not _is_echo(s, others)]
+    segments = sorted(others + kept, key=lambda s: (s["start"], s["end"]))
+    for i, seg in enumerate(segments, 1):
+        seg["id"] = i
+    warnings = list(call["warnings"])
+    if len(kept) < len(mine):
+        warnings.append(f"{len(mine) - len(kept)} passage(s) du micro retiré(s) : ils répétaient "
+                        "le son de l'appel. Un casque évite cet écho.")
+    if not others:
+        warnings.append("Aucune parole dans le son du PC.")
+    if not mine:
+        warnings.append("Aucune parole dans le micro.")
+    meta = {
+        **call,
+        "mic_source": str(mic_path),
+        "duration_s": round(max((s["end"] for s in segments), default=0.0), 1),
+        "transcription_time_s": round(call["transcription_time_s"] + mic["transcription_time_s"], 1),
+        "segments_count": len(segments),
+        "segments": segments,
+        "speakers": {s["speaker"]: "" for s in segments},
+        "warnings": warnings,
+        **{f"{kind}_path": str(job_dir / f"transcript.{kind}") for kind in ("txt", "srt", "json")},
+    }
+    (job_dir / "analyses").mkdir(parents=True, exist_ok=True)
+    with open(meta["txt_path"], "w", encoding="utf-8") as ftxt, \
+         open(meta["srt_path"], "w", encoding="utf-8") as fsrt:
+        for s in segments:
+            line = f"[{s['speaker']}] {s['text']}\n"
+            ftxt.write(line)
+            fsrt.write(f"{s['id']}\n{ts(s['start'])} --> {ts(s['end'])}\n{line}\n")
+    # The JSON is what makes the call exist: last, and in one move.
+    draft = Path(meta["json_path"]).with_suffix(".tmp")
+    draft.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    draft.replace(meta["json_path"])
+    return meta
 
 
 def _transcribe_audio(
@@ -193,6 +273,7 @@ def _transcribe_audio(
     max_speakers: int | None = None,
     job_id: str | None = None,
     language: str | None = None,
+    out_dir: Path | None = None,
 ) -> dict:
     project_dir = config.project_dir
     is_video = file_path.suffix.lower() in VIDEO_EXTS
@@ -206,7 +287,7 @@ def _transcribe_audio(
     output_dir = project_dir / "output"
     # Each job lives in its own folder: output/jobs/{job_id}/
     # When job_id is missing (legacy callers), fall back to stem-based folder.
-    job_dir = output_dir / "jobs" / (job_id or stem)
+    job_dir = out_dir or output_dir / "jobs" / (job_id or stem)
     (job_dir / "analyses").mkdir(parents=True, exist_ok=True)
 
     txt_path = job_dir / "transcript.txt"
@@ -398,6 +479,7 @@ async def transcribe_file(
     max_speakers: int | None = None,
     job_id: str | None = None,
     language: str | None = None,
+    mic_path: Path | None = None,
 ) -> dict:
     """Async wrapper — runs blocking transcription in a thread pool executor.
 
@@ -407,7 +489,7 @@ async def transcribe_file(
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(
         None, _transcribe_exclusive, file_path, config, on_progress, on_stage,
-        diarize, min_speakers, max_speakers, job_id, language,
+        diarize, min_speakers, max_speakers, job_id, language, mic_path,
     )
 
 
