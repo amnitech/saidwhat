@@ -25,27 +25,32 @@ def browser():
 
 
 @pytest.fixture
-def page(browser, project, monkeypatch):
+def server(project, monkeypatch):
     monkeypatch.setattr(main_mod, "transcribe_file", fake_transcriber(project))
     jobs.clear()
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(app, port=port, log_level="error", timeout_graceful_shutdown=1))
-    thread = threading.Thread(target=server.run)
+    srv = uvicorn.Server(uvicorn.Config(app, port=port, log_level="error", timeout_graceful_shutdown=1))
+    thread = threading.Thread(target=srv.run)
     thread.start()
-    while not server.started:
+    while not srv.started:
         time.sleep(0.02)
+    yield f"http://127.0.0.1:{port}"
+    srv.should_exit = True
+    thread.join(10)
+    jobs.clear()
+
+
+@pytest.fixture
+def page(browser, server):
     context = browser.new_context(locale="en-US")
     pg = context.new_page()
     errors = []
     pg.on("pageerror", lambda e: errors.append(str(e)))
-    pg.goto(f"http://127.0.0.1:{port}")
+    pg.goto(server)
     yield pg
     context.close()
-    server.should_exit = True
-    thread.join(10)
-    jobs.clear()
     assert errors == []
 
 

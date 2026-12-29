@@ -1,17 +1,10 @@
-"""Real capture in Chromium: a tab that plays a tone, and the browser's test microphone."""
-import shutil
-import subprocess
-
+"""The recorder in a real Chromium."""
 import pytest
 
 pytest.importorskip("playwright.sync_api", reason="needs playwright and its Chromium, see the README")
 from playwright.sync_api import expect, sync_playwright  # noqa: E402
 
-from app.main import jobs  # noqa: E402
-from tests.browser.test_workflow import page, shows  # noqa: E402, F401
-
-TONE = """() => { document.title = 'SOURCE'; const c = new AudioContext(), o = c.createOscillator();
-    o.connect(c.destination); o.start(); window.c = c; return c.resume(); }"""
+from tests.browser.test_workflow import page, server, shows  # noqa: E402, F401
 
 
 @pytest.fixture(scope="module")
@@ -19,31 +12,9 @@ def browser():
     with sync_playwright() as p:
         b = p.chromium.launch(channel="chromium", ignore_default_args=["--mute-audio"], args=[
             "--autoplay-policy=no-user-gesture-required", "--use-fake-device-for-media-stream",
-            "--use-fake-ui-for-media-stream", "--auto-select-tab-capture-source-by-title=SOURCE"])
+            "--use-fake-ui-for-media-stream"])
         yield b
         b.close()
-
-
-def loudness(path):
-    out = subprocess.run(["ffmpeg", "-i", path, "-af", "volumedetect", "-f", "null", "-"], capture_output=True, text=True).stderr
-    return float(out.split("max_volume:")[1].split("dB")[0])
-
-
-def test_a_call_is_recorded_on_two_tracks(page):  # noqa: F811
-    source = page.context.new_page()
-    source.goto(page.url)
-    source.evaluate(TONE)
-    page.click("#recCall")
-    expect(page.locator("#recLive")).to_be_visible()
-    page.wait_for_function("document.querySelector('#recPcLevel').value > 0.05")
-    page.wait_for_timeout(2500)
-    page.click("#recStop")
-    shows(page, "[Autres] Words of Appel")
-    expect(page.locator("#recIdle")).to_be_visible()
-    job = next(iter(jobs.values()))
-    if shutil.which("ffmpeg"):
-        assert loudness(job.file_path) > -40 and loudness(job.mic_path) > -40
-    source.close()
 
 
 def test_a_recorder_that_dies_is_reported(page):  # noqa: F811

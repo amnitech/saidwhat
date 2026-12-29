@@ -927,7 +927,7 @@ async function startRecording(withCall) {
     const tracks = streams.map((stream, i) => {
       // Both tracks go through the same audio clock: they stay aligned, and a
       // computer that plays nothing gives silence instead of a hole.
-      const node = ctx.createAnalyser(), out = ctx.createMediaStreamDestination(), parts = [];
+      const node = new AnalyserNode(ctx, { fftSize: 16384 }), out = ctx.createMediaStreamDestination(), parts = [];
       ctx.createMediaStreamSource(new MediaStream(stream.getAudioTracks())).connect(node).connect(out);
       const rec = new MediaRecorder(out.stream, { mimeType, audioBitsPerSecond: 64000 });
       rec.ondataavailable = e => { if (e.data.size) parts.push(e.data); };
@@ -956,7 +956,7 @@ async function startRecording(withCall) {
 }
 
 function watchRecording() {
-  const s = Math.floor((Date.now() - recording.began) / 1000), buf = new Float32Array(2048);
+  const s = Math.floor((Date.now() - recording.began) / 1000), buf = new Float32Array(16384);  // longer than the 200 ms between two looks
   $('#recTime').textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
   let note = 'rec.live';
   for (const tr of recording.tracks) {
