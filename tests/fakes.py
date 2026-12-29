@@ -1,0 +1,32 @@
+"""A fake speech engine: the file name decides what happens."""
+import asyncio
+import json
+from pathlib import Path
+
+
+def fake_transcriber(root: Path):
+    async def transcribe(path, config, on_progress=None, on_stage=None, **kw):
+        name = Path(path).name
+        if "slow" in name:
+            await asyncio.sleep(1.5)
+        if "broken" in name:
+            raise RuntimeError("CUDA out of memory")
+        job_id, folder = kw["job_id"], root / "output" / "jobs" / kw["job_id"]
+        (folder / "analyses").mkdir(parents=True, exist_ok=True)
+        paths = {k: str(folder / f"transcript.{k}") for k in ("txt", "srt", "json")}
+        text = f"Words of {name}"
+        speakers = {} if "nospeaker" in name else {"SPEAKER_00": ""}
+        prefix = "[SPEAKER_00] " if speakers else ""
+        Path(paths["txt"]).write_text(f"{prefix}{text}\n", encoding="utf-8")
+        Path(paths["srt"]).write_text(f"1\n00:00:00,000 --> 00:00:02,000\n{prefix}{text}\n", encoding="utf-8")
+        meta = {
+            "job_id": job_id, "source": str(path), "date": "2026-12-29T10:00:00", "duration_s": 2.0,
+            "segments_count": 1, "language": "fr", "requested_language": "fr",
+            "speakers": speakers, "diarization_enabled": True,
+            "warnings": [] if speakers else ["Locuteurs non détectés : essai."],
+            "segments": [{"id": 1, "start": 0, "end": 2, "text": text, "speaker": "SPEAKER_00" if speakers else None}],
+            "txt_path": paths["txt"], "srt_path": paths["srt"], "json_path": paths["json"],
+        }
+        Path(paths["json"]).write_text(json.dumps(meta), encoding="utf-8")
+        return meta
+    return transcribe

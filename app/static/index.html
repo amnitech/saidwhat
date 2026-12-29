@@ -299,6 +299,7 @@ header .subtitle { color: var(--text2); font-size: 13px; }
         <textarea id="angleOverride" data-i18n-placeholder="controls.anglePlaceholder" placeholder="Override angle d'analyse..."></textarea>
       </div>
       <button class="btn" id="analyzeBtn" data-i18n="controls.analyze" disabled>Analyser</button>
+      <div class="warning" id="providerNote" role="status" style="display:none"></div>
     </div>
     <div class="panels" id="panels" style="display:none">
       <div class="panel">
@@ -337,6 +338,21 @@ header .subtitle { color: var(--text2); font-size: 13px; }
       <button class="btn btn-sm btn-outline" id="dlAnalysis" data-i18n="downloads.analysisMd" style="display:none">Analyse MD</button>
     </div>
   </div>
+</div>
+
+<div class="modal-backdrop" id="deleteModal">
+  <form class="modal" id="deleteForm" role="dialog" aria-modal="true" aria-labelledby="deleteTitle">
+    <h2 id="deleteTitle"></h2>
+    <p data-i18n="delete.body"></p>
+    <label style="display:flex;gap:.5rem;align-items:flex-start;margin:.8rem 0">
+      <input type="checkbox" id="deleteAudio" checked>
+      <span data-i18n="delete.audio"></span>
+    </label>
+    <div class="modal-actions">
+      <button type="button" class="btn btn-outline" id="deleteCancel" data-i18n="modal.cancel">Annuler</button>
+      <button type="submit" class="btn" data-i18n="delete.confirm">Supprimer</button>
+    </div>
+  </form>
 </div>
 
 <div class="modal-backdrop" id="profileModal">
@@ -460,7 +476,18 @@ const I18N = {
     'err.analysis': "Erreur d'analyse",
     'err.loadAnalysis': "Erreur de chargement de l'analyse : {msg}",
     'err.deleteFailed': 'Suppression échouée',
-    'confirm.deleteJob': 'Supprimer le job "{name}" ?\n\nOK = supprimer aussi les fichiers TXT/SRT/JSON et toutes les analyses.\nAnnuler = ne rien faire.\n\n(Le fichier audio/vidéo source est toujours conservé.)',
+    'delete.title': 'Supprimer « {name} » ?',
+    'delete.body': 'Le transcript et ses analyses seront effacés.',
+    'delete.audio': "Effacer aussi l'audio importé (une copie : ton fichier d'origine n'est pas touché)",
+    'delete.confirm': 'Supprimer',
+    'err.deletePartial': 'Certains fichiers sont encore sur le disque :\n{files}',
+    'err.transcription': 'La transcription a échoué : {msg}',
+    'err.analysisFailed': "L'analyse a échoué : {msg}",
+    'err.analysisIncomplete': 'Analyse incomplète, à ne pas prendre pour argent comptant : {msg}',
+    'history.incomplete': 'incomplète',
+    'provider.ollama': "Cette analyse a besoin d'Ollama, qui ne répond pas ({url}). Lance-le, ou choisis une autre analyse.",
+    'provider.model': "Le modèle « {model} » n'est pas installé dans Ollama : ollama pull {model}",
+    'provider.openrouter': "Cette analyse a besoin d'une clé OpenRouter, qui n'est pas configurée.",
     'confirm.deleteAnalysis': 'Supprimer cette analyse ?\n\n{label}',
   },
   en: {
@@ -539,7 +566,18 @@ const I18N = {
     'err.analysis': 'Analysis error',
     'err.loadAnalysis': 'Failed to load analysis: {msg}',
     'err.deleteFailed': 'Delete failed',
-    'confirm.deleteJob': 'Delete job "{name}"?\n\nOK = also delete the TXT/SRT/JSON files and all analyses.\nCancel = do nothing.\n\n(The source audio/video file is always kept.)',
+    'delete.title': 'Delete “{name}”?',
+    'delete.body': 'The transcript and its analyses will be erased.',
+    'delete.audio': 'Also erase the imported audio (a copy: your original file is not touched)',
+    'delete.confirm': 'Delete',
+    'err.deletePartial': 'Some files are still on disk:\n{files}',
+    'err.transcription': 'Transcription failed: {msg}',
+    'err.analysisFailed': 'The analysis failed: {msg}',
+    'err.analysisIncomplete': 'Incomplete analysis, do not rely on it: {msg}',
+    'history.incomplete': 'incomplete',
+    'provider.ollama': 'This analysis needs Ollama, which is not answering ({url}). Start it, or pick another analysis.',
+    'provider.model': 'Model “{model}” is not installed in Ollama: ollama pull {model}',
+    'provider.openrouter': 'This analysis needs an OpenRouter key, and none is set.',
     'confirm.deleteAnalysis': 'Delete this analysis?\n\n{label}',
   },
 };
@@ -600,6 +638,7 @@ function setUiLang(lang, persist = true) {
   });
   applyI18n();
   renderJobList();  // badges/titles are generated, re-render from state
+  if (state.patterns.length) checkProvider();
 }
 
 document.querySelectorAll('[data-ui-lang]').forEach(b => {
@@ -616,8 +655,14 @@ async function init() {
   state.patterns = patterns;
   state.profiles = profiles;
 
-  // Preselect the transcription language from config.yaml (whisper.language).
+  // Preselect the transcription language and the analysis from config.yaml.
   fetch('/api/config').then(r => r.json()).then(cfg => {
+    const wanted = cfg.patterns && cfg.patterns.default;
+    if ([...$('#patternSelect').options].some(o => o.value === wanted)) {
+      $('#patternSelect').value = wanted;
+      updateProfileVisibility();
+      checkProvider();
+    }
     const lang = (cfg.whisper && cfg.whisper.language) || 'auto';
     const sel = $('#languageSelect');
     if ([...sel.options].some(o => o.value === lang)) sel.value = lang;
@@ -630,13 +675,34 @@ async function init() {
     o.dataset.requiresProfile = p.requires_profile;
     ps.appendChild(o);
   });
-  ps.addEventListener('change', updateProfileVisibility);
+  ps.addEventListener('change', () => { updateProfileVisibility(); checkProvider(); });
 
   renderProfiles(profiles);
 
   jobs.forEach(j => { state.jobs[j.id] = j; });
   renderJobList();
   updateProfileVisibility();
+}
+
+// Say that an analysis cannot run before the click, not after.
+async function checkProvider() {
+  const name = $('#patternSelect').value;
+  const pattern = state.patterns.find(p => p.name === name);
+  const note = $('#providerNote');
+  if (!pattern) { note.style.display = 'none'; return; }
+  let msg = '';
+  try {
+    const p = await fetch('/api/providers').then(r => r.json());
+    if ($('#patternSelect').value !== name) return;
+    const provider = pattern.provider === 'auto' ? p.default : pattern.provider;
+    if (provider === 'ollama') {
+      const has = p.ollama.models.some(m => m === pattern.model || m.split(':')[0] === pattern.model);
+      if (!p.ollama.ok) msg = t('provider.ollama', { url: p.ollama.url });
+      else if (!has) msg = t('provider.model', { model: pattern.model });
+    } else if (provider === 'openrouter' && !p.openrouter.ok) msg = t('provider.openrouter');
+  } catch (e) { console.error(e); }
+  note.textContent = msg;
+  note.style.display = msg ? '' : 'none';
 }
 
 function updateProfileVisibility() {
@@ -743,9 +809,7 @@ async function uploadFile(file) {
     if (!res.ok) { const e = await res.json(); alert(e.detail || t('err.upload')); return; }
     const data = await res.json();
     state.jobs[data.job_id] = { id: data.job_id, filename: data.filename, status: data.status, analyses: [] };
-    renderJobList();
     selectJob(data.job_id);
-    connectSSE(data.job_id);
   } catch (e) { alert(t('err.prefix', { msg: e.message })); }
 }
 
@@ -779,46 +843,50 @@ function connectSSE(jobId) {
         renderJobList();
         break;
       case 'transcription_done':
-        job.status = 'transcribed';
-        job.duration_s = evt.duration_s;
-        job.speakers = evt.speakers || {};
-        renderJobList();
-        if (state.activeJob === jobId) loadTranscript(jobId);
-        break;
       case 'transcription_error':
-        job.status = 'error'; job.error = evt.error;
-        renderJobList();
-        if (state.activeJob === jobId)
-          $('#transcriptPanel').innerHTML = `<div class="warning"><span data-i18n="err.generic">${esc(t('err.generic'))}</span>: ${esc(evt.error)}</div>`;
+      case 'analysis_done':
+      case 'error':
         es.close(); delete state.eventSources[jobId];
+        refreshJob(jobId);
         break;
       case 'analysis_chunk':
         if (state.activeJob === jobId) appendAnalysis(evt.text);
         break;
       case 'analysis_warning':
-        if (state.activeJob === jobId)
-          $('#analysisPanel').innerHTML += `<div class="warning">${esc(evt.message)}</div>`;
-        break;
-      case 'analysis_done':
-        job.status = 'done';
-        renderJobList();
-        if (state.activeJob === jobId) {
-          renderAnalysisMarkdown();
-          $('#analyzeBtn').disabled = false;
-          $('#dlAnalysis').style.display = '';
-        }
-        break;
-      case 'error':
-        job.status = 'error'; job.error = evt.error;
-        renderJobList();
-        if (state.activeJob === jobId)
-          $('#analysisPanel').innerHTML += `<div class="warning"><span data-i18n="err.generic">${esc(t('err.generic'))}</span>: ${esc(evt.error)}</div>`;
-        $('#analyzeBtn').disabled = false;
+        if (state.activeJob === jobId) $('#analysisMeta').textContent = evt.message;
         break;
     }
   };
   es.onerror = () => { es.close(); delete state.eventSources[jobId]; };
 }
+
+// Re-read one job, and redraw it if it is on screen.
+async function refreshJob(jobId) {
+  if (state.activeJob === jobId) return selectJob(jobId);
+  try {
+    const res = await fetch(`/api/jobs/${jobId}`);
+    if (res.ok && state.jobs[jobId]) state.jobs[jobId] = await res.json();
+  } catch (e) { console.error(e); }
+  renderJobList();
+}
+
+// A stream can drop or belong to another tab: while work is running, compare
+// with the server every few seconds so that no job stays "in progress" forever.
+const RUNNING = ['uploading', 'queued', 'transcribing', 'aligning', 'diarizing', 'analyzing'];
+setInterval(async () => {
+  const running = Object.values(state.jobs).filter(j => RUNNING.includes(j.status));
+  for (const { id } of running) {
+    try {
+      const res = await fetch(`/api/jobs/${id}`);
+      if (!res.ok) continue;
+      const fresh = await res.json();
+      const known = state.jobs[id];
+      if (!known || !RUNNING.includes(known.status) || fresh.status === known.status) continue;
+      if (RUNNING.includes(fresh.status)) { known.status = fresh.status; renderJobList(); }
+      else refreshJob(id);
+    } catch (e) { /* server unreachable: try again at the next tick */ }
+  }
+}, 3000);
 
 // --- Job list ---
 function renderJobList() {
@@ -843,123 +911,170 @@ function renderJobList() {
   });
 }
 
-async function deleteJob(jobId, filename) {
-  const removeFiles = confirm(t('confirm.deleteJob', { name: filename }));
-  if (!removeFiles) return;
+function deleteJob(jobId, filename) {
+  state.deleting = jobId;
+  $('#deleteTitle').textContent = t('delete.title', { name: filename });
+  $('#deleteAudio').checked = true;
+  $('#deleteModal').style.display = 'flex';
+  $('#deleteCancel').focus();
+}
+
+function closeDeleteModal() { $('#deleteModal').style.display = 'none'; }
+$('#deleteCancel').addEventListener('click', closeDeleteModal);
+$('#deleteModal').addEventListener('keydown', e => { if (e.key === 'Escape') closeDeleteModal(); });
+$('#deleteForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  closeDeleteModal();
+  const jobId = state.deleting;
   try {
-    const res = await fetch(`/api/jobs/${jobId}?delete_files=true`, { method: 'DELETE' });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      alert(err.detail || t('err.deleteFailed'));
-      return;
-    }
+    const res = await fetch(`/api/jobs/${jobId}?delete_files=true&delete_audio=${$('#deleteAudio').checked}`, { method: 'DELETE' });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) { alert(body.detail || t('err.deleteFailed')); return; }
+    if (body.failed && body.failed.length) alert(t('err.deletePartial', { files: body.failed.join('\n') }));
     delete state.jobs[jobId];
     if (state.activeJob === jobId) {
       state.activeJob = null;
+      clearJobView();
       $('#welcomeState').style.display = '';
       $('#panels').style.display = 'none';
       $('#controls').style.display = 'none';
       $('#downloads').style.display = 'none';
     }
     renderJobList();
-  } catch (e) { alert(t('err.prefix', { msg: e.message })); }
-}
+  } catch (err) { alert(t('err.prefix', { msg: err.message })); }
+});
 
 const ANALYSIS_EMPTY_HTML = () =>
   `<div class="empty-state"><div class="icon">&#129504;</div><div data-i18n="empty.analysis">${esc(t('empty.analysis'))}</div></div>`;
 
+// Nothing of the previous recording may survive a switch.
+function clearJobView() {
+  $('#transcriptPanel').innerHTML = '';
+  $('#transcriptMeta').textContent = '';
+  $('#analysisPanel').innerHTML = ANALYSIS_EMPTY_HTML();
+  $('#analysisMeta').textContent = '';
+  $('#analysisHistory').innerHTML = '';
+  $('#analysisHistoryWrap').style.display = 'none';
+  const speakers = document.getElementById('speakerPanel');
+  if (speakers) speakers.remove();
+  state._analysisRaw = '';
+  state.shownAnalysis = '';
+  $('#analyzeBtn').disabled = true;
+  ['#dlTxt', '#dlSrt', '#dlJson', '#dlAnalysis'].forEach(id => { $(id).style.display = 'none'; });
+}
+
+function notice(text) {
+  const el = document.createElement('div');
+  el.className = 'warning';
+  el.textContent = text;
+  return el;
+}
+
+// Every slow answer checks this before it touches the page: only the latest
+// selection may draw.
+let selection = 0;
+
 async function selectJob(jobId) {
+  const mine = ++selection;
+  const stale = () => mine !== selection;
   state.activeJob = jobId;
   renderJobList();
-
-  // Re-fetch the latest job state from the server: in-memory state.jobs may
-  // be stale (e.g. an analysis finished in the background, or status moved
-  // from transcribing to done since the last list refresh).
-  try {
-    const fresh = await fetch(`/api/jobs/${jobId}`).then(r => r.json());
-    state.jobs[jobId] = { ...state.jobs[jobId], ...fresh };
-  } catch (e) { /* keep cached version */ }
-  const job = state.jobs[jobId];
-
-  // Close any leftover SSE for this or a previous job to avoid handlers
-  // toggling the analyze button on stale streams.
   Object.entries(state.eventSources).forEach(([id, es]) => {
-    try { es.close(); } catch (_) {}
+    es.close();
     delete state.eventSources[id];
   });
-
   $('#welcomeState').style.display = 'none';
   $('#panels').style.display = '';
   $('#controls').style.display = '';
   $('#downloads').style.display = '';
+  clearJobView();
 
-  // Reset panels
-  $('#analysisPanel').innerHTML = ANALYSIS_EMPTY_HTML();
-  state._analysisRaw = '';
+  try {
+    const res = await fetch(`/api/jobs/${jobId}`);
+    if (stale()) return;
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || res.statusText);
+    state.jobs[jobId] = await res.json();
+  } catch (e) {
+    if (!stale()) $('#transcriptPanel').replaceChildren(notice(t('err.prefix', { msg: e.message })));
+    return;
+  }
+  if (stale()) return;
+  const job = state.jobs[jobId];
+  renderJobList();
 
-  // Stable states where the user can launch (or re-launch) an analysis.
-  const STABLE = ['transcribed', 'done', 'error'];
-  if (STABLE.includes(job.status)) {
-    await loadTranscript(jobId);
-    $('#analyzeBtn').disabled = false;
-  } else if (job.status === 'analyzing') {
-    await loadTranscript(jobId);
-    $('#analyzeBtn').disabled = true;
-    connectSSE(jobId);
-  } else if (['queued', 'transcribing', 'aligning', 'diarizing'].includes(job.status)) {
+  if (job.status === 'error') {
+    $('#transcriptPanel').replaceChildren(notice(t('err.transcription', { msg: job.error || t('err.unknown') })));
+    return;
+  }
+  if (RUNNING.includes(job.status) && job.status !== 'analyzing') {
     $('#transcriptPanel').innerHTML = '<div class="progress-bar"><div class="fill" id="progFill" style="width:0%"></div></div><div id="progText" style="color:var(--text2);font-size:13px;padding:8px"><span id="progPct"></span><span id="progMsg"></span></div>';
     showTranscriptProgress(0, null, job.status === 'queued' ? 'progress.queued' : 'progress.transcribing');
-    $('#analyzeBtn').disabled = true;
     connectSSE(jobId);
-  } else {
-    $('#transcriptPanel').innerHTML = `<div class="empty-state"><div class="icon">&#128196;</div><div data-i18n="empty.waiting">${esc(t('empty.waiting'))}</div></div>`;
-    $('#analyzeBtn').disabled = true;
+    return;
   }
 
-  if (job.status === 'done' && job.analyses && job.analyses.length > 0) {
-    const last = job.analyses[job.analyses.length - 1];
-    if (last.content) {
-      state._analysisRaw = last.content;
-      renderAnalysisMarkdown();
-      $('#dlAnalysis').style.display = '';
-    }
+  const latest = job.analyses[job.analyses.length - 1];
+  if (job.status === 'analyzing') connectSSE(jobId);
+  else {
+    $('#analyzeBtn').disabled = false;
+    if (latest) showAnalysis(latest);
   }
-
-  updateDownloadButtons(job);
+  await loadTranscript(jobId, stale);
 }
 
-async function loadTranscript(jobId) {
+// analysis: { id, pattern, profile, content, status, error, note }
+function showAnalysis(analysis) {
+  state._analysisRaw = analysis.content || '';
+  state.shownAnalysis = analysis.id || '';
+  renderAnalysisMarkdown();
+  $('#analysisMeta').textContent = `${analysis.pattern} · ${analysis.profile || 'default'}`;
+  if (analysis.note) $('#analysisPanel').prepend(notice(analysis.note));
+  if (analysis.status === 'error' || analysis.status === 'incomplete') {
+    const key = analysis.status === 'error' ? 'err.analysisFailed' : 'err.analysisIncomplete';
+    $('#analysisPanel').prepend(notice(t(key, { msg: analysis.error || t('err.unknown') })));
+  }
+  const dl = $('#dlAnalysis');
+  dl.style.display = analysis.id ? '' : 'none';
+  $('#deleteAnalysisBtn').disabled = !analysis.id;
+}
+
+async function loadTranscript(jobId, stale) {
+  const job = state.jobs[jobId];
   try {
-    const job = await fetch(`/api/jobs/${jobId}`).then(r => r.json());
-    state.jobs[jobId] = { ...state.jobs[jobId], ...job };
-    if (job.transcript_path) {
-      const txt = await fetch(`/api/jobs/${jobId}/download/txt`).then(r => r.text());
-      $('#transcriptPanel').innerHTML = colorizeTranscript(txt);
-      $('#transcriptMeta').textContent = job.duration_s ? `${job.duration_s}s` : '';
+    const res = await fetch(`/api/jobs/${jobId}/download/txt`);
+    const txt = res.ok ? await res.text() : (await res.json().catch(() => ({}))).detail;
+    if (stale()) return;
+    if (!res.ok) {
+      $('#transcriptPanel').replaceChildren(notice(t('err.prefix', { msg: txt || res.statusText })));
+      return;
     }
-    // Show speaker panel if speakers exist
-    const speakerDiv = document.getElementById('speakerPanel');
-    if (speakerDiv) speakerDiv.remove();
-    const speakers = state.jobs[jobId].speakers;
-    if (speakers && Object.keys(speakers).length > 0) {
+    $('#transcriptPanel').innerHTML = colorizeTranscript(txt);
+    (job.warnings || []).slice().reverse().forEach(w => $('#transcriptPanel').prepend(notice(w)));
+    $('#transcriptMeta').textContent = job.duration_s ? `${job.duration_s}s` : '';
+    ['txt', 'srt', 'json'].forEach(type => {
+      const btn = $('#dl' + type[0].toUpperCase() + type.slice(1));
+      btn.style.display = '';
+      btn.onclick = () => dlFile(jobId, type);
+    });
+    if (job.speakers && Object.keys(job.speakers).length > 0) {
       const panel = document.createElement('div');
       panel.id = 'speakerPanel';
       panel.className = 'speaker-panel';
       panel.innerHTML = renderSpeakerPanel(jobId);
-      const transcriptPanelParent = $('#transcriptPanel').parentElement;
-      transcriptPanelParent.insertBefore(panel, $('#transcriptPanel'));
+      $('#transcriptPanel').parentElement.insertBefore(panel, $('#transcriptPanel'));
     }
-    updateDownloadButtons(job);
-    await loadAnalysisHistory(jobId);
-  } catch (e) { console.error(e); }
+    await loadAnalysisHistory(jobId, stale);
+  } catch (e) {
+    if (!stale()) $('#transcriptPanel').replaceChildren(notice(t('err.prefix', { msg: e.message })));
+  }
 }
 
-async function loadAnalysisHistory(jobId) {
+async function loadAnalysisHistory(jobId, stale = () => state.activeJob !== jobId) {
   const sel = $('#analysisHistory');
   if (!sel) return;
   try {
     const items = await fetch(`/api/jobs/${jobId}/analyses`).then(r => r.json());
-    state.jobs[jobId].analysisHistory = items;
+    if (stale()) return;
     sel.innerHTML = '';
     const blank = document.createElement('option');
     blank.value = '';
@@ -976,30 +1091,31 @@ async function loadAnalysisHistory(jobId) {
       o.value = it.id;
       const ts = (it.timestamp || '').replace('T', ' ').slice(0, 16);
       const profile = it.profile || 'default';
-      o.textContent = `${ts} · ${it.pattern} (${profile})`;
+      o.textContent = `${ts} · ${it.pattern} (${profile})` + (it.status === 'incomplete' ? ` · ${t('history.incomplete')}` : '');
       sel.appendChild(o);
     });
     $('#analysisHistoryWrap').style.display = '';
-    $('#deleteAnalysisBtn').disabled = true;
+    if (items.some(it => it.id === state.shownAnalysis)) sel.value = state.shownAnalysis;
   } catch (e) { console.error(e); }
 }
 
 async function loadStoredAnalysis(jobId, analysisId) {
   if (!analysisId) {
     state._analysisRaw = '';
+    state.shownAnalysis = '';
     $('#analysisPanel').innerHTML = ANALYSIS_EMPTY_HTML();
     $('#analysisMeta').textContent = '';
     $('#deleteAnalysisBtn').disabled = true;
+    $('#dlAnalysis').style.display = 'none';
     return;
   }
+  const mine = selection;
   try {
-    const data = await fetch(`/api/jobs/${jobId}/analyses/${encodeURIComponent(analysisId)}`)
-      .then(r => r.json());
-    state._analysisRaw = data.content || '';
-    renderAnalysisMarkdown();
-    const meta = (state.jobs[jobId].analysisHistory || []).find(a => a.id === analysisId);
-    $('#analysisMeta').textContent = meta ? `${meta.pattern} · ${meta.profile || 'default'}` : analysisId;
-    $('#deleteAnalysisBtn').disabled = false;
+    const job = await fetch(`/api/jobs/${jobId}`).then(r => r.json());
+    if (mine !== selection || $('#analysisHistory').value !== analysisId) return;
+    const found = (job.analyses || []).find(a => a.id === analysisId);
+    if (!found) throw new Error(t('err.unknown'));
+    showAnalysis(found);
   } catch (e) { alert(t('err.loadAnalysis', { msg: e.message })); }
 }
 
@@ -1016,8 +1132,7 @@ async function deleteStoredAnalysis() {
       const err = await res.json().catch(() => ({}));
       alert(err.detail || t('err.deleteFailed')); return;
     }
-    await loadAnalysisHistory(jobId);
-    loadStoredAnalysis(jobId, '');
+    if (state.activeJob === jobId) selectJob(jobId);
   } catch (e) { alert(t('err.prefix', { msg: e.message })); }
 }
 
@@ -1065,7 +1180,7 @@ document.addEventListener('click', async (e) => {
     });
     if (res.ok) {
       state.jobs[jobId].speakers = (await res.json()).speakers;
-      loadTranscript(jobId);
+      if (state.activeJob === jobId) selectJob(jobId);
     } else {
       const err = await res.json();
       alert(err.detail || t('err.generic'));
@@ -1099,6 +1214,8 @@ $('#analyzeBtn').addEventListener('click', async () => {
   $('#analyzeBtn').disabled = true;
   $('#analysisPanel').innerHTML = '';
   state._analysisRaw = '';
+  state.shownAnalysis = '';
+  $('#dlAnalysis').style.display = 'none';
   $('#analysisMeta').textContent = pattern;
 
   connectSSE(jobId);
@@ -1112,7 +1229,10 @@ $('#analyzeBtn').addEventListener('click', async () => {
     if (!res.ok) {
       const e = await res.json();
       alert(e.detail || t('err.analysis'));
-      $('#analyzeBtn').disabled = false;
+      if (state.activeJob === jobId) $('#analyzeBtn').disabled = false;
+    } else if (state.jobs[jobId]) {
+      state.jobs[jobId].status = 'analyzing';
+      renderJobList();
     }
   } catch (e) { alert(t('err.prefix', { msg: e.message })); $('#analyzeBtn').disabled = false; }
 });
@@ -1131,21 +1251,10 @@ function renderAnalysisMarkdown() {
 }
 
 // --- Downloads ---
-function updateDownloadButtons(job) {
-  const hasTxt = job.transcript_path || job.status === 'transcribed' || job.status === 'done';
-  $('#dlTxt').onclick = hasTxt ? () => dlFile(job.id, 'txt') : null;
-  $('#dlSrt').onclick = hasTxt ? () => dlFile(job.id, 'srt') : null;
-  $('#dlJson').onclick = hasTxt ? () => dlFile(job.id, 'json') : null;
-  const hasAnalysis = job.analyses && job.analyses.length > 0 && job.analyses.some(a => a.output_path);
-  $('#dlAnalysis').style.display = hasAnalysis ? '' : 'none';
-  if (hasAnalysis) {
-    const last = job.analyses[job.analyses.length - 1];
-    const stem = last.output_path.split('/').pop().replace(/\.md$/, '');
-    $('#dlAnalysis').onclick = () => {
-      window.location = `/api/jobs/${job.id}/analyses/${encodeURIComponent(stem)}?download=true`;
-    };
-  }
-}
+$('#dlAnalysis').addEventListener('click', () => {
+  if (!state.activeJob || !state.shownAnalysis) return;
+  window.location = `/api/jobs/${state.activeJob}/analyses/${encodeURIComponent(state.shownAnalysis)}?download=true`;
+});
 
 function dlFile(jobId, type) {
   window.location = `/api/jobs/${jobId}/download/${type}`;
@@ -1196,7 +1305,7 @@ function mdToHtml(md) {
 function esc(s) {
   const d = document.createElement('div');
   d.textContent = s;
-  return d.innerHTML;
+  return d.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;');  // safe in attributes too
 }
 
 $('#newProfileBtn').addEventListener('click', openNewProfileModal);
