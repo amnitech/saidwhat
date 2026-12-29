@@ -6,9 +6,9 @@ Pipeline: whisperx.load_model() → transcribe() → align() → DiarizationPipe
 from __future__ import annotations
 
 import asyncio
+import difflib
 import json
 import logging
-import difflib
 import os
 import re
 import shutil
@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Callable
 
 from app.config import Config
+from app.review import timed_words
 
 logger = logging.getLogger(__name__)
 
@@ -339,7 +340,7 @@ def _transcribe_audio(
                 warnings.append(
                     "Locuteurs non détectés : aucun jeton Hugging Face (HF_TOKEN) n'est configuré."
                     if not os.environ.get("HF_TOKEN") else
-                    "Locuteurs non détectés : le modèle n'a pas pu être chargé. Vérifie que ses "
+                    "Locuteurs non détectés : le modèle n'a pas pu être chargé. Vérifiez que ses "
                     "conditions sont acceptées sur Hugging Face. Détail dans le journal du serveur."
                 )
             else:
@@ -378,6 +379,7 @@ def _transcribe_audio(
                     "end": round(seg["end"], 3),
                     "text": text,
                     "speaker": speaker,
+                    "words": timed_words(seg, text),
                 })
 
         if on_progress:
@@ -397,6 +399,7 @@ def _transcribe_audio(
             beam_size=config.whisper["beam_size"],
             condition_on_previous_text=True,
             initial_prompt=prompt,
+            word_timestamps=True,
         )
 
         estimated_total = max(1, int(info.duration / 7))
@@ -410,6 +413,11 @@ def _transcribe_audio(
                 segments_data.append({
                     "id": i, "start": round(seg.start, 3),
                     "end": round(seg.end, 3), "text": text,
+                    "words": timed_words({
+                        "start": seg.start, "end": seg.end,
+                        "words": [{"word": w.word, "start": w.start, "end": w.end}
+                                  for w in getattr(seg, "words", None) or []],
+                    }, text),
                 })
                 if on_progress:
                     on_progress(i, estimated_total, text)
@@ -463,8 +471,9 @@ def _transcribe_audio(
     if job_id:
         meta["job_id"] = job_id
 
-    with open(json_path, "w", encoding="utf-8") as f:
-        json.dump(meta, f, ensure_ascii=False, indent=2)
+    draft = Path(json_path).with_suffix(".tmp")
+    draft.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    draft.replace(json_path)
 
     return meta
 

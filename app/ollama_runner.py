@@ -19,6 +19,8 @@ async def stream_ollama(
     model: str = "magistral",
     base_url: str = DEFAULT_OLLAMA_URL,
     timeout: float = 300.0,
+    json_answer: bool = False,
+    context: int | None = None,
 ) -> AsyncIterator[str]:
     """Yield incremental text deltas from an Ollama /api/generate call.
 
@@ -32,6 +34,10 @@ async def stream_ollama(
         "prompt": user_prompt,
         "stream": True,
     }
+    if json_answer:
+        payload["format"] = "json"
+    if context:
+        payload["options"] = {"num_ctx": context, "temperature": 0.2}
 
     finished = False
     reason: str | None = None

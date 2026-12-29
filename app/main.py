@@ -15,11 +15,11 @@ import shutil
 import uuid
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 import yaml
-from fastapi import Body, FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -35,6 +35,8 @@ from app.models import (
 )
 from app.patterns import Pattern
 from app.profiles import Profile
+from app import review, vocabulary, workspace
+from app.store import jobs, spawn as _spawn
 from app.transcriber import (
     AUDIO_EXTS, SUPPORTED_LANGUAGES, VIDEO_EXTS, extracted_wav, resolve_language, transcribe_file,
 )
@@ -42,6 +44,7 @@ from app.transcriber import (
 logger = logging.getLogger(__name__)
 
 app = FastAPI(title="saidwhat")
+app.include_router(workspace.router)
 
 
 def _allowed_hosts() -> set[str]:
@@ -68,15 +71,15 @@ async def _same_origin_only(request: Request, call_next):
     origin = request.headers.get("origin")
     if origin is not None and origin.lower() != f"{request.url.scheme}://{host}":
         return JSONResponse({"detail": "Origine non autorisée"}, status_code=403)
-    return await call_next(request)
+    response = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
+        # Checked at each visit: after an update, never yesterday's screen on today's server.
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
 
 # In-memory stores
-jobs: dict[str, Job] = {}
 job_events: dict[str, asyncio.Queue] = {}
-
-# Strong references to fire-and-forget tasks: the event loop only keeps weak
-# references, and a queued transcription may wait a long time.
-_background_tasks: set[asyncio.Task] = set()
 
 # Transcription queue: one transcription at a time (GPU + shared model
 # singletons in app.transcriber). Hard-coded concurrency of 1 on purpose.
@@ -98,14 +101,6 @@ def _get_transcription_lock() -> asyncio.Lock:
         _transcription_lock = asyncio.Lock()
         _transcription_lock_loop = loop
     return _transcription_lock
-
-
-def _spawn(coro) -> asyncio.Task:
-    """create_task that keeps a strong reference until the task finishes."""
-    task = asyncio.create_task(coro)
-    _background_tasks.add(task)
-    task.add_done_callback(_background_tasks.discard)
-    return task
 
 
 # ---------------------------------------------------------------------------
@@ -283,6 +278,36 @@ def _migrate_legacy_outputs() -> None:
             pass
 
 
+def _remember(job: Job) -> None:
+    """Keep what is needed to resume an unfinished transcription."""
+    vocabulary.write_json(workspace.folder_of(job.id) / "job.json", json.loads(job.model_dump_json(exclude={"analyses"})))
+
+
+def _resume_unfinished() -> None:
+    """Recordings received but never transcribed: the server stopped meanwhile.
+    Two tries, so that a file which kills the server does not do it forever."""
+    for path in sorted((get_config().project_dir / "output" / "jobs").glob("*/job.json")):
+        if path.parent.name in jobs:  # its text could be read
+            continue
+        try:
+            job = Job.model_validate_json(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            logger.warning("Skipping unreadable %s: %s", path, exc)
+            continue
+        if job.id != path.parent.name:
+            continue
+        jobs[job.id] = job
+        if job.status == JobStatus.ERROR:
+            continue
+        if job.attempts >= 2 or not Path(job.file_path).is_file():
+            job.status = JobStatus.ERROR
+            job.error = "Transcription interrompue par un arrêt du serveur."
+            _remember(job)
+            continue
+        job.status = JobStatus.QUEUED
+        _spawn(_transcribe_job(job.id))
+
+
 def _load_jobs_from_disk() -> None:
     """Populate `jobs` from output/jobs/*/transcript.json on startup so
     transcripts survive container restarts. Never overwrites an in-memory job."""
@@ -325,6 +350,12 @@ def _load_jobs_from_disk() -> None:
         analyses = _load_analyses_for_job(job_dir)
 
         try:
+            names = review.names(data, review.load(job_dir))
+        except (OSError, ValueError) as exc:
+            logger.error("Unreadable corrections in %s: %s", job_dir, exc)
+            names = dict(data.get("speakers") or {})
+
+        try:
             created_at = datetime.fromisoformat(data.get("date") or "")
         except (TypeError, ValueError):
             created_at = datetime.fromtimestamp(json_path.stat().st_mtime)
@@ -344,7 +375,7 @@ def _load_jobs_from_disk() -> None:
             language=data.get("requested_language") or "auto",
             detected_language=data.get("language"),
             diarization_enabled=bool(data.get("diarization_enabled")),
-            speakers=dict(data.get("speakers") or {}),
+            speakers=names,
             warnings=list(data.get("warnings") or []),
             analyses=analyses,
         )
@@ -360,6 +391,7 @@ async def _startup_load_jobs() -> None:
     try:
         _migrate_legacy_outputs()
         _load_jobs_from_disk()
+        _resume_unfinished()
     except Exception:
         logger.exception("Failed to bootstrap jobs from disk on startup")
 
@@ -457,6 +489,8 @@ async def _run_transcription(job_id: str) -> None:
     """Transcribe one job. Caller must hold the transcription lock."""
     job = jobs[job_id]
     job.status = JobStatus.TRANSCRIBING
+    job.attempts += 1
+    _remember(job)
     _push_event(job_id, {"type": "status", "status": "transcribing"})
 
     config = get_config()
@@ -495,6 +529,7 @@ async def _run_transcription(job_id: str) -> None:
         job.srt_path = meta["srt_path"]
         job.json_path = meta["json_path"]
         job.speakers = meta.get("speakers", {})
+        _spawn(workspace.after_transcription(job))
         _push_event(job_id, {
             "type": "transcription_done",
             "duration_s": meta["duration_s"],
@@ -508,7 +543,8 @@ async def _run_transcription(job_id: str) -> None:
             _finish_deletion(job)
             return
         job.status = JobStatus.ERROR
-        job.error = str(exc)
+        job.error = str(exc) or type(exc).__name__
+        _remember(job)
         _push_event(job_id, {"type": "transcription_error", "error": str(exc)})
 
 
@@ -612,6 +648,9 @@ async def upload_file(
         default=None,
         description="Transcription language: fr | en | auto (default: whisper.language from config)",
     ),
+    vocab: str = Query(default=vocabulary.DEFAULT, alias="vocabulary"),
+    # In the body, not in the address: addresses end up in the server's log.
+    names: str = Form(default="", max_length=2000, description="Terms to add to the vocabulary, one per line"),
 ):
     """Accept audio/video file upload, start transcription."""
     if not file.filename:
@@ -624,6 +663,11 @@ async def upload_file(
             status_code=400,
             detail=f"Langue non supportée: {language}. Valeurs acceptées: {', '.join(SUPPORTED_LANGUAGES)}",
         )
+
+    try:
+        vocabulary.load(vocab)
+    except vocabulary.VocabularyError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
     ext = Path(file.filename).suffix.lower()
     if ext in AUDIO_EXTS:
@@ -682,12 +726,34 @@ async def upload_file(
         min_speakers=min_speakers,
         max_speakers=max_speakers,
     )
+    if names.strip():
+        vocabulary.merge(vocab, vocabulary.parse(names.replace(",", "\n")))
+    folder = workspace.folder_of(job_id)
+    review.save(folder, review.empty(vocab))
+    # On disk before we answer: a restart finds it and carries on.
+    _remember(job)
     jobs[job_id] = job
     job_events[job_id] = asyncio.Queue()
 
     _spawn(_transcribe_job(job_id))
 
     return UploadResponse(job_id=job_id, filename=file.filename, status="uploading")
+
+
+@app.post("/api/jobs/{job_id}/retry", status_code=202)
+async def retry_job(job_id: str):
+    """Transcribe again a recording that failed."""
+    job = jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job introuvable")
+    if job.status != JobStatus.ERROR:
+        raise HTTPException(status_code=409, detail="Seule une transcription en échec se relance")
+    if not Path(job.file_path).is_file():
+        raise HTTPException(status_code=404, detail="Le son de cet enregistrement n'est plus sur le disque")
+    job.status, job.error, job.attempts = JobStatus.QUEUED, None, 0
+    _remember(job)
+    _spawn(_transcribe_job(job_id))
+    return {"status": job.status}
 
 
 @app.get("/api/jobs")
@@ -720,10 +786,12 @@ async def delete_job(
     if job_id not in jobs:
         raise HTTPException(status_code=404, detail="Job introuvable")
 
-    job = jobs.pop(job_id)
-    job_events.pop(job_id, None)
-    _pending_deletions[job_id] = (delete_files, delete_audio)
-    removed, failed, kept = _delete_job_files(job)
+    with review.lock(job_id):  # not while a correction is being written
+        job = jobs.pop(job_id)
+        job_events.pop(job_id, None)
+        _pending_deletions[job_id] = (delete_files, delete_audio)
+        removed, failed, kept = _delete_job_files(job)
+    workspace.forget(job_id)
     if job.status not in _ACTIVE_STATUSES:
         _pending_deletions.pop(job_id, None)
     return {"deleted": not failed, "job_id": job_id, "files_removed": removed, "failed": failed, "kept": kept}
@@ -748,6 +816,10 @@ def _delete_job_files(job: Job) -> tuple[list[str], list[str], list[str]]:
         targets = [p for p in folder.rglob("*") if p.is_file()] + [folder]
         shutil.rmtree(folder, ignore_errors=True)
     if delete_audio:
+        for name in ("listen.mp3", "sound.json"):  # the copy made for listening
+            if (folder / name).is_file():
+                targets.append(folder / name)
+                (folder / name).unlink(missing_ok=True)
         source = Path(job.file_path)
         copy = root / "input" / job.file_type / job.id / source.name
         copies = [copy, *copy.parent.glob(f"{MIC_STEM}.*")]
@@ -801,71 +873,18 @@ async def rename_speakers(job_id: str, speakers: dict[str, str] = Body(...)):
         raise HTTPException(status_code=400, detail="Job pas encore transcrit")
 
     try:
-        job.speakers.update(speakers)
-        _rewrite_outputs(job)
-    except Exception as exc:
+        with workspace.editing(job):
+            folder = workspace.folder_of(job_id)
+            state = review.commit(job_id, folder, review.load(folder)["rev"], "commit", {"names": speakers})
+            job.speakers = review.names(review.transcript(folder), state)
+            workspace.write_exports(job)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except OSError as exc:
         logger.exception("Failed to rewrite outputs for job %s", job_id)
         raise HTTPException(status_code=500, detail=f"Erreur lors de la réécriture: {exc}")
 
     return {"status": "ok", "speakers": job.speakers}
-
-
-def _rewrite_outputs(job: Job) -> None:
-    """Rewrite txt/srt/json output files replacing speaker labels with renamed names."""
-    mapping = job.speakers
-    if not mapping:
-        return
-
-    # Rewrite from JSON source (canonical SPEAKER_XX labels) to avoid re-rename issues
-    if job.json_path:
-        json_path = Path(job.json_path)
-        if json_path.is_file():
-            data = json.loads(json_path.read_text(encoding="utf-8"))
-
-            # Update speakers map in JSON
-            if "speakers" in data:
-                for label, name in mapping.items():
-                    if label in data["speakers"] and name:
-                        data["speakers"][label] = name
-
-            # Rebuild txt and srt from JSON segments with new speaker names
-            if job.transcript_path:
-                txt_path = Path(job.transcript_path)
-                with open(txt_path, "w", encoding="utf-8") as ftxt:
-                    for seg in data.get("segments", []):
-                        text = seg.get("text", "").strip()
-                        speaker = seg.get("speaker")
-                        if speaker and speaker in mapping and mapping[speaker]:
-                            prefix = f"[{mapping[speaker]}] "
-                        elif speaker:
-                            prefix = f"[{speaker}] "
-                        else:
-                            prefix = ""
-                        ftxt.write(f"{prefix}{text}\n")
-
-            if job.srt_path:
-                srt_path = Path(job.srt_path)
-                from app.transcriber import ts as srt_ts
-                with open(srt_path, "w", encoding="utf-8") as fsrt:
-                    for seg in data.get("segments", []):
-                        text = seg.get("text", "").strip()
-                        speaker = seg.get("speaker")
-                        if speaker and speaker in mapping and mapping[speaker]:
-                            prefix = f"[{mapping[speaker]}] "
-                        elif speaker:
-                            prefix = f"[{speaker}] "
-                        else:
-                            prefix = ""
-                        fsrt.write(
-                            f"{seg['id']}\n"
-                            f"{srt_ts(seg['start'])} --> {srt_ts(seg['end'])}\n"
-                            f"{prefix}{text}\n\n"
-                        )
-
-            json_path.write_text(
-                json.dumps(data, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
 
 
 @app.post("/api/jobs/{job_id}/analyze", status_code=202)
@@ -1070,6 +1089,11 @@ async def download_transcript(job_id: str, file_type: str):
     if not file_path.is_file():
         raise HTTPException(status_code=404, detail="Fichier introuvable")
     download_name = f"{Path(job.filename).stem or job_id}.{file_type}"
+    if file_type == "json":  # as heard, with the names given since
+        data = json.loads(file_path.read_text(encoding="utf-8"))
+        return JSONResponse({**data, "speakers": job.speakers or data.get("speakers", {})},
+                            headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(download_name)}"})
+    workspace.write_exports(job)  # a stop may have come between a decision and its export
     return FileResponse(
         path=str(file_path),
         filename=download_name,

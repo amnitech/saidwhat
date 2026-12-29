@@ -50,16 +50,16 @@ def test_each_track_holds_its_own_sound(browser, server):  # noqa: F811
     page.goto(server)
     page.evaluate(MIC)
     page.click("#recCall")
-    expect(page.locator("#recLive")).to_be_visible()
+    expect(page.locator("#recStop")).to_be_visible()
     assert page.evaluate("recording.streams[0].getVideoTracks()[0].getSettings().displaySurface") == "browser"
-    page.wait_for_function("document.querySelector('#recPcLevel').value > 0.05")
+    page.wait_for_function("recording.tracks[0].level > 0.05")
     page.wait_for_timeout(4000)
     # Chromium 145 under Playwright crashes when a tab capture ends, on any page.
     # Only that last call is held back: what was recorded and sent is real.
     page.evaluate("recording.streams[0].getTracks().forEach(tr => { tr.stop = () => {}; })")
     page.click("#recStop")
-    shows(page, "[Autres] Words of Appel")
-    expect(page.locator("#recIdle")).to_be_visible()
+    shows(page, "Words of Appel")
+    expect(page.locator(".speaker")).to_have_text(["Others", "Me"])
     job = next(iter(jobs.values()))
     assert note(job.file_path) == pytest.approx(440, rel=0.1)
     assert note(job.mic_path) == pytest.approx(1500, rel=0.1)
