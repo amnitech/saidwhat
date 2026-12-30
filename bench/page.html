@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Qui a bien entendu ?</title>
+<style>
+  :root { color-scheme: light dark; --ink: light-dark(#1b1f24, #e8e6e1); --soft: light-dark(#5d6670, #a3a9b0);
+    --paper: light-dark(#fbfaf7, #15181c); --card: light-dark(#fff, #1e2228); --line: light-dark(#d9d6ce, #343a42); --mark: light-dark(#9a3412, #fdba74); }
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; max-width: 46rem; padding: 1.5rem 1rem 6rem; background: var(--paper); color: var(--ink); font: 1rem/1.55 system-ui, sans-serif; }
+  h1 { font-size: 1.35rem; margin: 0; }
+  p { margin: .4rem 0; }
+  .soft { color: var(--soft); font-size: .92rem; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 1.2rem; margin: 1.2rem 0; }
+  .context { font-size: 1.2rem; overflow-wrap: anywhere; }
+  .hole { color: var(--mark); font-weight: 600; }
+  button, input { font: inherit; color: inherit; }
+  button { background: transparent; border: 1px solid var(--line); border-radius: 8px; padding: .6rem .9rem; min-height: 44px; cursor: pointer; }
+  button:hover { border-color: var(--mark); }
+  button[aria-pressed=true] { border-color: var(--mark); box-shadow: inset 0 0 0 1px var(--mark); }
+  :focus-visible { outline: 2px solid var(--mark); outline-offset: 2px; }
+  .choices { display: grid; gap: .5rem; margin: 1rem 0; }
+  .choices button { text-align: left; overflow-wrap: anywhere; }
+  kbd { font-size: .8rem; color: var(--soft); margin-right: .6rem; }
+  .row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+  input { flex: 1 1 14rem; min-width: 0; min-height: 44px; padding: .5rem .7rem; background: var(--paper); border: 1px solid var(--line); border-radius: 8px; }
+  progress { width: 100%; height: 6px; accent-color: var(--mark); }
+  pre { overflow: auto; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 1rem; font-size: .82rem; max-height: 22rem; }
+  [hidden] { display: none !important; }
+</style>
+<h1>Qui a bien entendu ?</h1>
+<p class="soft">Les modèles ne sont pas d'accord sur ces passages. Écoutez, choisissez ce qui est dit. Rien n'indique quel modèle a écrit quoi.</p>
+<progress id="bar" max="1" value="0" aria-label="Avancement"></progress>
+<p id="count" class="soft" aria-live="polite"></p>
+<main id="main"></main>
+<p class="row"><button id="back">Précédent</button><button id="done">Voir le bilan</button></p>
+<section id="report" hidden>
+  <p>Ce bilan ne contient que des nombres, aucun mot de vos appels.</p>
+  <button id="copy">Copier le bilan</button>
+  <pre id="text" tabindex="0"></pre>
+</section>
+<script>
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const sound = new Audio();
+let todo = [], at = 0;
+
+function play(call, s, e) {
+  sound.src = `/clip?call=${call}&s=${Math.max(0, s)}&e=${e}`;
+  sound.play().catch(() => {});
+}
+async function save(item, answer) {
+  const res = await fetch("/answer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: item.id, ...answer }) }).catch(() => null);
+  if (!res || !res.ok) { $("count").textContent = "La réponse n'a pas été enregistrée. Le serveur est-il arrêté ?"; return; }
+  item.answer = answer;
+  at = Math.min(at + 1, todo.length);
+  show();
+}
+const listen = item => item.kind === "word" ? play(item.call, item.s - 2, item.e + 2) : play(item.call, item.s - .3, item.e + .3);
+
+function show() {
+  const heard = todo.filter(i => i.answer).length, main = $("main");
+  $("bar").value = todo.length ? heard / todo.length : 0;
+  $("count").textContent = todo.length ? `${heard} sur ${todo.length}. Vous pouvez vous arrêter et reprendre plus tard.` : "Rien à écouter : les modèles ont-ils tourné ?";
+  main.replaceChildren();
+  $("back").disabled = at === 0;
+  const item = todo[at];
+  if (!item) { if (todo.length) { main.append(el("p", { className: "card", textContent: "Terminé, merci. Copiez le bilan et envoyez-le." })); bilan(); } return; }
+  const card = el("div", { className: "card" }), again = el("button", { textContent: "▶ Réécouter", onclick: () => listen(item) }, el("kbd", { textContent: "  espace" }));
+  card.append(el("p", { className: "soft", textContent: item.name }));
+  const box = el("div", { className: "choices" });
+  if (item.kind === "word") {
+    card.append(el("p", { className: "context" }, "… " + item.before + " ", el("span", { className: "hole", textContent: "[ ? ]" }), " " + item.after + " …"), again, box);
+    item.choices.forEach((text, i) => box.append(el("button", { ariaPressed: String(item.answer?.text === text), onclick: () => save(item, { text }) },
+      el("kbd", { textContent: i + 1 }), text || "(rien de dit ici)")));
+    const own = el("input", { placeholder: "Autre chose : écrivez ce qui est dit", ariaLabel: "Ce qui est dit", value: item.answer && !item.choices.includes(item.answer.text) ? item.answer.text || "" : "" });
+    card.append(el("form", { className: "row", onsubmit: e => { e.preventDefault(); if (own.value.trim()) save(item, { text: own.value.trim() }); } }, own, el("button", { textContent: "Valider" })));
+  } else {
+    card.append(el("p", { className: "context", textContent: "Qui parle ici ?" }), again, box);
+    item.samples.forEach((v, i) => box.append(el("div", { className: "row" },
+      el("button", { textContent: "▶", ariaLabel: "Écouter " + v.label, onclick: () => play(item.call, v.s, v.e) }),
+      el("button", { ariaPressed: String(item.answer?.who === v.who), onclick: () => save(item, { who: v.who }) }, el("kbd", { textContent: i + 1 }), v.label))));
+    card.append(el("button", { textContent: "Une autre personne", onclick: () => save(item, { who: "?" }) }));
+  }
+  card.append(el("p", {}, el("button", { textContent: "Impossible à dire", onclick: () => save(item, { skip: true }) })));
+  main.append(card);
+  listen(item);
+}
+async function bilan() {
+  $("report").hidden = false;
+  $("text").textContent = JSON.stringify(await (await fetch("/report")).json(), null, 1);
+}
+$("back").onclick = () => { at = Math.max(0, at - 1); show(); };
+$("done").onclick = bilan;
+$("copy").onclick = async () => {
+  try { await navigator.clipboard.writeText($("text").textContent); $("copy").textContent = "Copié"; }
+  catch { getSelection().selectAllChildren($("text")); $("copy").textContent = "Sélectionné : Ctrl+C"; }
+};
+addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" || e.ctrlKey || e.metaKey || !todo[at]) return;
+  if (e.key === " ") { e.preventDefault(); listen(todo[at]); }
+  const n = Number(e.key);
+  if (n) { const item = todo[at]; if (item.kind === "word" && n <= item.choices.length) save(item, { text: item.choices[n - 1] }); else if (item.kind === "voice" && item.samples[n - 1]) save(item, { who: item.samples[n - 1].who }); }
+});
+(async () => {
+  for (const c of await (await fetch("/cards")).json()) {
+    todo.push(...c.words.map(i => ({ ...i, kind: "word", call: c.call, name: c.name })), ...c.voices.map(i => ({ ...i, kind: "voice", call: c.call, name: c.name, samples: c.samples })));
+  }
+  at = todo.findIndex(i => !i.answer); if (at < 0) at = todo.length;
+  show();
+})();
+</script>
+</html>

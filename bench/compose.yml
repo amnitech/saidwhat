@@ -1,0 +1,58 @@
+# From the root of the repository:
+#   docker compose -f bench/compose.yml up --build
+# Then http://localhost:8502. Nothing leaves this machine, except the download of the models.
+name: saidwhat-bench
+
+x-gpu: &gpu
+  resources:
+    reservations:
+      devices:
+        - driver: nvidia
+          count: 1
+          capabilities: [gpu]
+
+x-settings: &settings
+  MINUTES: ${MINUTES:-10}
+  BENCH_LANGUAGE: ${BENCH_LANGUAGE:-fr}
+  ONLY: ${ONLY:-}
+  PYTHONUNBUFFERED: "1"
+
+services:
+  # Today's engine, in the image of the app.
+  whisper:
+    build: ..
+    working_dir: /bench
+    command: python3 run_whisper.py
+    env_file: ../.env
+    environment: *settings
+    volumes:
+      - .:/bench
+      - bench-models:/root/.cache
+    deploy: *gpu
+
+  # The candidates. They need versions the app cannot have.
+  models:
+    build: .
+    command: python run_models.py
+    environment: *settings
+    volumes:
+      - .:/bench
+      - bench-models:/root/.cache
+    deploy: *gpu
+    depends_on:
+      whisper:
+        condition: service_completed_successfully
+
+  page:
+    build: .
+    command: python server.py
+    volumes:
+      - .:/bench
+    ports:
+      - "127.0.0.1:8502:8502"
+    depends_on:
+      models:
+        condition: service_completed_successfully
+
+volumes:
+  bench-models:
