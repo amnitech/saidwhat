@@ -15,7 +15,47 @@ VOICES = ["voices_pyannote31", "voices_community1", "voices_nemotron"]
 PIVOT = "whisper"
 FILLERS = set("euh heu hum hmm mm mmh ah oh uh um bah ben".split())
 NEGATIONS = set("ne pas non jamais rien sans not no never without".split())
-AT_RANDOM, IMPORTANT, TURNS = 30, 30, 20
+AT_RANDOM, IMPORTANT, TURNS = 15, 10, 20
+# Past this, a "disagreement" is a whole passage heard differently (a translation, a
+# missed sentence), not a word to choose: it is counted, never shown.
+MAX_WORDS = 6
+
+
+def too_long(item: dict) -> bool:
+    return any(len(t.split()) > MAX_WORDS for t in item["said"].values())
+
+
+# Words of hesitation, which a clean transcript drops: they never decide a card.
+HESITATIONS = FILLERS | set("yeah ouais ok okay bon voila genre quoi like".split())
+
+
+def _collapse(tokens: list[str]) -> list[str]:
+    """Drop hesitations and words said twice in a row ("je je", "il faut il faut")."""
+    out: list[str] = []
+    for t in (t for t in tokens if t not in HESITATIONS):
+        out.append(t)
+        for n in range(4, 0, -1):
+            if len(out) >= 2 * n and out[-n:] == out[-2 * n:-n]:
+                del out[-n:]
+                break
+    return out
+
+
+def only_repeats(item: dict) -> bool:
+    """The engines differ only by a stutter or a filler, which a clean transcript drops."""
+    words = lambda t: re.findall(r"\w+", plain(t))
+    around = words(item["before"]), words(item["after"])
+    heard = {tuple(_collapse(around[0] + words(t) + around[1])) for t in item["said"].values()}
+    if len(heard) == 1:
+        return True
+    # A restart ("it's it it's", "the in the in"): no version brings a word that is
+    # not already said just around it.
+    near = set(around[0][-4:] + around[1][:4]) | HESITATIONS
+    return all(set(words(t)) <= near for t in item["said"].values())
+
+
+def shown(item: dict) -> bool:
+    return not too_long(item) and not only_repeats(item)
 
 
 def plain(text: str) -> str:
@@ -146,6 +186,7 @@ def word_cards(folder: Path, names: list[str]) -> list[dict]:
     if PIVOT not in engines or len(engines) < 2:
         return []
     items, _ = disagreements(engines)
+    items = [i for i in items if shown(i)]
     for item in items:
         item["id"] = _id(folder.name, item["s"], item["e"], *item["said"].values())
         item["matters"] = matters(item, names)
@@ -267,7 +308,8 @@ def report(folders: list[Path], names: list[str], answers: dict) -> dict:
                 call["voices" if name in VOICES else "engines"][name] = {k: data.get(k) for k in ("seconds", "memory_gb")}
         if PIVOT in engines and len(engines) > 1:
             items, total = disagreements(engines)
-            call.update(words=total, disagreements=len(items))
+            call.update(words=total, disagreements=len(items), too_long=sum(map(too_long, items)),
+                        repeats=sum(only_repeats(i) and not too_long(i) for i in items))
             cards = word_cards(folder, names)
             for kind in ("random", "important"):
                 heard = [c for c in cards if c["kind"] == kind and answers.get(c["id"], {}).get("text") is not None]

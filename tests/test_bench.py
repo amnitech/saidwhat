@@ -89,8 +89,8 @@ def test_cards_are_the_same_each_time(tmp_path):
     folder = call(tmp_path / "c", whisper=a, cohere=b)
     cards = compare.word_cards(folder, [])
     assert cards == compare.word_cards(folder, [])
-    assert sum(c["kind"] == "random" for c in cards) == 30
-    assert len({c["id"] for c in cards}) == len(cards) == 60
+    assert sum(c["kind"] == "random" for c in cards) == compare.AT_RANDOM
+    assert len({c["id"] for c in cards}) == len(cards) == compare.AT_RANDOM + compare.IMPORTANT
 
 
 def test_the_report_counts_who_was_right_and_says_no_word(tmp_path):
