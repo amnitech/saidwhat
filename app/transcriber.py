@@ -107,7 +107,7 @@ def _get_diarization_pipeline(config: Config):
     global _diarization_pipeline, _diarization_model_name
 
     diar_cfg = config.whisper.get("diarization", {})
-    model_name = diar_cfg.get("model", "pyannote/speaker-diarization-3.1")
+    model_name = diar_cfg.get("model", "pyannote/speaker-diarization-community-1")
 
     if _diarization_pipeline is not None and _diarization_model_name == model_name:
         return _diarization_pipeline

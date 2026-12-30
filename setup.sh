@@ -27,8 +27,7 @@ else
   echo "⚠ Pour la diarization (détection des locuteurs), ajoutez votre token HuggingFace :"
   echo "  éditez .env : HF_TOKEN=hf_votre_token"
   echo "  (Obtenez-le sur https://huggingface.co/settings/tokens)"
-  echo "  Acceptez les conditions : https://huggingface.co/pyannote/speaker-diarization-3.1"
-  echo "                           https://huggingface.co/pyannote/segmentation-3.0"
+  echo "  Acceptez les conditions : https://huggingface.co/pyannote/speaker-diarization-community-1"
 fi
 echo ""
 echo "=== Setup terminé ==="

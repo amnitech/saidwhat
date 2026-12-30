@@ -30,7 +30,7 @@ DEFAULTS = {
             "enabled": True,
             "min_speakers": None,
             "max_speakers": None,
-            "model": "pyannote/speaker-diarization-3.1",
+            "model": "pyannote/speaker-diarization-community-1",
         },
     },
     "ai": {
