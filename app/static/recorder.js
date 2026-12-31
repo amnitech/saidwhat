@@ -40,6 +40,14 @@ function files(session,tracks){
   return tracks.map((parts,i)=>new File(parts,names[i],{type:session.type}));
 }
 
+// Browsers only give the computer sound along with a picture. The picture is not recorded.
+async function shareSound(){
+  const screen=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:1},systemAudio:"include",audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+  if(screen.getAudioTracks().length) return screen;
+  screen.getTracks().forEach(tr=>tr.stop());
+  throw Object.assign(new Error(),{key:"Le son du PC n'a pas été partagé. Recommencez en activant le son dans la fenêtre de partage. Firefox et Safari ne le proposent pas : utilisez Chrome ou Edge."});
+}
+
 // --- Start -----------------------------------------------------------------------
 async function startRecording(withCall){
   const media=navigator.mediaDevices, streams=[];
@@ -49,15 +57,18 @@ async function startRecording(withCall){
   $("#recCall").disabled=$("#recMic").disabled=true;
   const watch=stream=>stream.getTracks().forEach(tr=>tr.addEventListener("ended",()=>{ended=true;stopRecording()}));
   try {
-    if(withCall){
-      // Browsers only give the computer sound along with a picture. The picture is not recorded.
-      const screen=await media.getDisplayMedia({video:{frameRate:1},systemAudio:"include",audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
-      streams.push(screen); watch(screen);
-      if(!screen.getAudioTracks().length) throw Object.assign(new Error(),{key:"Le son du PC n'a pas été partagé. Recommencez en activant le son dans la fenêtre de partage. Firefox et Safari ne le proposent pas : utilisez Chrome ou Edge."});
-    }
-    const mic=await media.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
-    streams.push(mic); watch(mic);
+    const openMic=async()=>{
+      const mic=await media.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+      streams.push(mic); watch(mic); return mic;
+    };
+    // Opening the microphone can move a headset to another output, and the capture
+    // could stay on the old one: the microphone comes first, unless it must be asked for.
+    let mic=null;
+    if(!withCall || await navigator.permissions?.query({name:"microphone"}).then(p=>p.state==="granted",()=>false)) mic=await openMic();
+    if(withCall){ const screen=await shareSound(); streams.unshift(screen); watch(screen) }
+    mic ??= await openMic();
     const ctx=new AudioContext(); await ctx.resume();
+    await ctx.audioWorklet.addModule("/static/level.js");
     // Sharing may have been stopped while the microphone was being allowed.
     if(ended || mine!==visit){ ctx.close(); throw Object.assign(new Error(),{name:"NotAllowedError"}) }
     const type=["audio/webm;codecs=opus","audio/mp4"].find(m=>MediaRecorder.isTypeSupported(m)), began=new Date();
@@ -72,8 +83,12 @@ async function startRecording(withCall){
     const tracks=streams.map((stream,i)=>{
       // Both tracks go through the same audio clock: they stay aligned, and a
       // computer that plays nothing gives silence instead of a hole.
-      const node=new AnalyserNode(ctx,{fftSize:16384}), out=ctx.createMediaStreamDestination(), parts=[];
-      ctx.createMediaStreamSource(new MediaStream(stream.getAudioTracks())).connect(node).connect(out);
+      const meter=new AudioWorkletNode(ctx,"level"), out=ctx.createMediaStreamDestination(), parts=[];
+      meter.connect(out);  // it adds nothing, and has to be connected to run
+      const plug=from=>{
+        const node=ctx.createMediaStreamSource(new MediaStream(from.getAudioTracks()));
+        node.connect(out); node.connect(meter); return node;
+      };
       const rec=new MediaRecorder(out.stream,{mimeType:type,audioBitsPerSecond:64000});
       rec.ondataavailable=e=>{
         if(!e.data.size) return;
@@ -81,9 +96,11 @@ async function startRecording(withCall){
         if(safe) writes.push(vault.add(session.id,i,parts.length,e.data).catch(err=>{ console.warn(err); safe=false }));
       };
       const pc=withCall && i===0;
-      return {rec,node,parts,pc,level:0,past:[],heard:Date.now()};
+      const tr={rec,parts,pc,plug,source:plug(stream),level:0,past:[],since:Date.now(),heard:0};
+      meter.port.onmessage=e=>{ tr.level=e.data; if(e.data>.005) tr.heard=Date.now() };
+      return tr;
     });
-    recording={ctx,streams,tracks,session,writes,isSafe:()=>safe};
+    recording={ctx,streams,tracks,watch,session,writes,isSafe:()=>safe};
     tracks.forEach(tr=>tr.rec.start(1000));
     // A recorder that stops by itself has lost the rest: say so, keep what exists.
     tracks.forEach(tr=>{ tr.rec.onerror=tr.rec.onstop=()=>stopRecording(true) });
@@ -102,11 +119,12 @@ function recordStage(){
   const box=el("div","drop"), live=el("div","live"), since=el("p","since","00:00"), note=el("p","sub"); note.id="recNote"; note.setAttribute("role","status"); since.id="recTime";
   for(const tr of [...recording.tracks].reverse()){
     const row=el("div"), name=el("strong","",t(tr.pc?"Les autres":"Vous")), canvas=svg("svg",{"aria-hidden":true});
-    name.append(el("small","",t(tr.pc?"Son du PC":"Micro"))); row.append(name,canvas); live.append(row); tr.canvas=canvas;
+    name.append(el("small","",t(tr.pc?"Son du PC":"Micro"))); tr.state=el("span","state"); row.append(name,canvas,tr.state); live.append(row); tr.canvas=canvas;
     row.id=tr.pc?"recPc":"recMicro";
   }
   const stop=button(t("Arrêter et écrire le texte"),"primary",()=>stopRecording()); stop.id="recStop";
-  box.append(el("h1","",t("Enregistrement en cours")),since,live,stop,note,
+  const warn=el("div","alarm"); warn.id="recAlarm"; warn.hidden=true; warn.setAttribute("role","alert");
+  box.append(el("h1","",t("Enregistrement en cours")),since,live,warn,stop,note,
     el("p","sub",t("Prévenez les participants. Un casque évite que le micro entende les autres.")));
   stage.append(box,button(t("Abandonner"),"link",()=>{
     openDialog(t("Abandonner cet enregistrement ?"),true);
@@ -115,22 +133,50 @@ function recordStage(){
     details.append(row);
   }));
 }
+// A track brings nothing: say it where it is seen, and offer a way out.
+function showSilence(tr){
+  const box=$("#recAlarm"), now=tr ? (tr.pc?"pc":"mic")+(tr.heard?" lost":" never") : "";
+  if((box.dataset.now||"")===now) return;
+  box.dataset.now=now; box.hidden=!tr; box.replaceChildren();
+  if(!tr) return;
+  if(!tr.pc) return box.append(el("strong","",t("Votre micro n'envoie aucun son")),el("p","",t("Vérifiez qu'il n'est pas coupé, et que le navigateur utilise le bon.")));
+  const steps=el("ol");
+  steps.append(...["Dans Windows, choisissez votre casque comme sortie par défaut (Paramètres, Son).","Repartagez l'écran entier, avec le son du système activé."].map(x=>el("li","",t(x))));
+  box.append(el("strong","",t(tr.heard?"Plus aucun son du PC depuis une minute":"Aucun son du PC n'est enregistré")),
+    el("p","",t("Normal si personne ne parle et que rien ne joue. Sinon, la voix des autres manquera :")),
+    steps,button(t("Repartager le son"),"secondary",shareAgain));
+}
+// Another capture, plugged into the same recording: nothing already said is lost.
+async function shareAgain(){
+  const r=recording, tr=r?.tracks.find(x=>x.pc);
+  if(!tr) return;
+  try {
+    const screen=await shareSound();
+    if(recording!==r) return screen.getTracks().forEach(x=>x.stop());
+    const old=r.streams[0];
+    r.streams[0]=screen; r.watch(screen);
+    tr.source.disconnect(); tr.source=tr.plug(screen); tr.heard=0; tr.since=Date.now();
+    old.getTracks().forEach(x=>x.stop());
+  } catch(e){ flash(t(e.key || (e.name==="NotAllowedError" ? "Partage refusé. L'enregistrement continue comme avant." : e.message || e.name))) }
+}
 function watchLevels(){
-  const buf=new Float32Array(16384);  // longer than the time between two looks
+  let silent=null;
   $("#recTime").textContent=fmt((Date.now()-recording.session.began)/1000);
   let note=recording.isSafe() ? "Une copie est gardée dans ce navigateur au fil de l'eau." : "Gardez cette page ouverte : l'enregistrement est envoyé à la fin.";
   for(const tr of recording.tracks){
-    tr.node.getFloatTimeDomainData(buf);
-    tr.level=buf.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
     tr.past.push(Math.min(1,tr.level*1.6)); if(tr.past.length>70) tr.past.shift();
-    if(tr.level>.005) tr.heard=Date.now();
-    else if(Date.now()-tr.heard>10000) note=tr.pc?"Aucun son du PC depuis 10 secondes.":"Aucun son du micro depuis 10 secondes.";
+    // Listening for minutes without a word is normal: a microphone heard once is fine.
+    const quiet=Date.now()-Math.max(tr.heard,tr.since);
+    if(tr.heard ? tr.pc && quiet>60000 : quiet>(tr.pc?8000:20000)) silent ??= tr;
+    tr.state.textContent=t(!tr.heard?"Rien reçu":quiet<2000?"Son reçu":"Silence");
+    tr.state.classList.toggle("bad",!tr.heard);
     const w=tr.canvas.clientWidth||300; let path="M0 32";
     tr.canvas.setAttribute("viewBox","0 0 "+w+" 64");
     tr.past.forEach((p,i)=>{ path+="L"+(w-(tr.past.length-i)/70*w)+" "+(32+(i%2?1:-1)*p*28) });
     tr.canvas.replaceChildren(line(path+"L"+w+" 32",1.6));
   }
   $("#recNote").textContent=t(note);
+  showSilence(silent);
 }
 
 // --- Stop, send, recover ------------------------------------------------------------
