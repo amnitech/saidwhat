@@ -33,3 +33,13 @@ Settings: `MINUTES=5`, `BENCH_LANGUAGE=auto` (or `en`). Running again keeps what
 - `cohere_and_whisper`: how often a second listening would be right to object.
 
 Recordings and results stay in `bench/calls` and `bench/results`, which Git and Docker images ignore.
+
+## Second round, without listening again
+
+Gives Whisper the names of `vocabulaire.txt`, tries it through faster-whisper, and measures which signals point at its real mistakes. It uses the answers already given and leaves the first results alone.
+
+```
+docker compose -f bench/compose.yml run --rm --build whisper sh -c "python3 run_second.py && python3 second_report.py"
+```
+
+New mistakes made elsewhere are not judged, only counted (`places_unlike_whisper`). `names_written` follows the order of the vocabulary.

@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "bench"))
 import audio  # noqa: E402
 import compare  # noqa: E402
 import run_models  # noqa: E402
+import second_report  # noqa: E402
 import server  # noqa: E402
 
 
@@ -186,3 +187,39 @@ def test_the_page_saves_answers_and_does_not_name_the_engines(tmp_path, monkeypa
     finally:
         web.shutdown()
         web.server_close()
+
+
+def test_the_second_round_uses_the_answers_already_given(tmp_path):
+    folder = call(tmp_path / "secret", whisper="on parle de Kwanta avec Marie et du prix demain", cohere="on parle de Quanta avec Marie et du prix demain",
+                  granite="on parle de Quanta avec mairie et du prix demain")
+    cards = compare.word_cards(folder, ["Quanta"])
+    known = {c["id"]: {"text": {"Kwanta": "Quanta", "Marie": "Marie"}[c["said"]["whisper"]]} for c in cards}
+    call(folder, whisper_names="on parle de Quanta avec Quanta et du prix ce soir")
+    out = second_report.second_report([folder], ["Quanta"], known)
+    row = out["engines"]["whisper_names"]
+    assert (row["better"], row["worse"]) == (1, 1)
+    assert out["calls"][0]["names_written"] == {"whisper": [0], "cohere": [1], "granite": [1], "whisper_names": [2]}
+    assert out["calls"][0]["places_unlike_whisper"] == {"whisper_names": 3}
+    agreed = out["signals_on_whisper"]["cohere et granite d'accord contre whisper"]
+    assert agreed == {"wrong": 1, "wrong_flagged": 1, "right": 1, "right_flagged": 0, "all_flagged": 1}
+    text = json.dumps(out).lower()
+    assert not any(w in text for w in ("quanta", "kwanta", "marie", "secret"))
+
+
+def test_a_hesitation_is_read_at_the_right_word(tmp_path):
+    line = " ".join(f"mot{i}" for i in range(60))
+    folder = call(tmp_path / "c", whisper=line, cohere=line.replace("mot30", "autre"))
+    card = compare.word_cards(folder, [])[0]
+    mots = words(line)
+    for i in (1, 2, 3, 4, 5, 6):
+        mots[i]["p"] = 0.2
+    mots[30]["p"] = 0.1
+    audio.write(folder, "faster", {"words": mots})
+    out = second_report.second_report([folder], [], {card["id"]: {"text": "autre"}})
+    assert out["signals_on_whisper"]["faster hésite"] == {"wrong": 1, "wrong_flagged": 1, "right": 0, "right_flagged": 0, "all_flagged": 1}
+
+
+@pytest.mark.parametrize("a, b, expected", [(2, 3, (1, 3)), (1, 2, (1, 3)), (0, 1, (0, 1)), (4, 5, (3, 4))])
+def test_a_place_inside_a_longer_change_takes_all_of_it(a, b, expected):
+    first, second = (compare.pieces(words(t)) for t in ("un deux trois quatre cinq", "un x y cinq"))
+    assert compare.there(compare.steps_between(first, second), len(second), a, b) == expected

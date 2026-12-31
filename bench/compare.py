@@ -85,12 +85,33 @@ def _same(a: str, b: str) -> bool:
     return flat(a) == flat(b)
 
 
+def steps_between(first: list[dict], second: list[dict]) -> list[tuple]:
+    return SequenceMatcher(None, [p["key"] for p in first], [p["key"] for p in second], autojunk=False).get_opcodes()
+
+
+def there(steps: list[tuple], length: int, a: int, b: int) -> tuple[int, int]:
+    """A range of the pivot, in another engine. A word cut in two keeps both sides."""
+    low = high = None
+    for op, i, j, k, m in steps:
+        if op == "equal":
+            if i <= a <= j:
+                low = k + a - i if low is None else low
+            if i <= b <= j:
+                high = k + b - i
+        else:
+            # Inside a longer change, its whole extent is the honest answer.
+            if i <= a < j or i == a:
+                low = k if low is None else low
+            if i < b <= j or j == b:
+                high = m
+    return (low if low is not None else 0), (high if high is not None else length)
+
+
 def disagreements(engines: dict[str, list[dict]], pivot: str = PIVOT) -> tuple[list[dict], int]:
     """Places where at least one engine differs from the pivot, near ones merged."""
     base, parts = engines[pivot], {n: pieces(w) for n, w in engines.items()}
     keys = [p["key"] for p in parts[pivot]]
-    steps = {n: SequenceMatcher(None, keys, [p["key"] for p in parts[n]], autojunk=False).get_opcodes()
-             for n in engines if n != pivot}
+    steps = {n: steps_between(parts[pivot], parts[n]) for n in engines if n != pivot}
     spans = sorted((a, b) for ops in steps.values() for op, a, b, _, _ in ops if op != "equal")
     merged: list[list[int]] = []
     for a, b in spans:
@@ -100,36 +121,20 @@ def disagreements(engines: dict[str, list[dict]], pivot: str = PIVOT) -> tuple[l
         else:
             merged.append([a, b])
 
-    def there(name: str, a: int, b: int) -> tuple[int, int]:
-        """The same range in another engine. The edges fall on words both have."""
-        low = high = None
-        for op, i, j, k, m in steps[name]:
-            if op == "equal":
-                if i <= a <= j:
-                    low = k + a - i if low is None else low
-                if i <= b <= j:
-                    high = k + b - i
-            else:
-                if i == a and low is None:
-                    low = k
-                if j == b:
-                    high = m
-        return (low if low is not None else 0), (high if high is not None else len(parts[name]))
-
     out = []
     for a, b in merged:
         # One word of context when the pivot has nothing there.
         said = {pivot: _said(base, parts[pivot], a, b)}
         where = {pivot: _range(parts[pivot], a, b)}
         for name in steps:
-            k, m = there(name, a, b)
+            k, m = there(steps[name], len(parts[name]), a, b)
             said[name] = _said(engines[name], parts[name], k, m)
             where[name] = _range(parts[name], k, m)
         if all(_same(said[pivot], t) for t in said.values()):
             continue
         start, end = _times(base, parts[pivot], a, b)
         out.append({
-            "s": start, "e": end, "said": said, "where": where,
+            "s": start, "e": end, "said": said, "where": where, "at": [a, b],
             "before": _said(base, parts[pivot], max(0, a - 8), a),
             "after": _said(base, parts[pivot], b, min(len(keys), b + 8)),
         })
