@@ -816,7 +816,7 @@ def _delete_job_files(job: Job) -> tuple[list[str], list[str], list[str]]:
         targets = [p for p in folder.rglob("*") if p.is_file()] + [folder]
         shutil.rmtree(folder, ignore_errors=True)
     if delete_audio:
-        for name in ("listen.mp3", "sound.json"):  # the copy made for listening
+        for name in ("listen.mp3", "sound.json", "micro.flac", "draft.micro.flac"):  # the copies made for listening
             if (folder / name).is_file():
                 targets.append(folder / name)
                 (folder / name).unlink(missing_ok=True)

@@ -58,7 +58,9 @@ async function startRecording(withCall){
   const watch=stream=>stream.getTracks().forEach(tr=>tr.addEventListener("ended",()=>{ended=true;stopRecording()}));
   try {
     const openMic=async()=>{
-      const mic=await media.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+      // On a call the echo is removed afterwards, from the computer track: the browser
+      // would do it live, and damage the voice when both people talk.
+      const mic=await media.getUserMedia({audio:{echoCancellation:!withCall,noiseSuppression:true,autoGainControl:true}});
       streams.push(mic); watch(mic); return mic;
     };
     // Opening the microphone can move a headset to another output, and the capture
@@ -125,7 +127,7 @@ function recordStage(){
   const stop=button(t("Arrêter et écrire le texte"),"primary",()=>stopRecording()); stop.id="recStop";
   const warn=el("div","alarm"); warn.id="recAlarm"; warn.hidden=true; warn.setAttribute("role","alert");
   box.append(el("h1","",t("Enregistrement en cours")),since,live,warn,stop,note,
-    el("p","sub",t("Prévenez les participants. Un casque évite que le micro entende les autres.")));
+    el("p","sub",t(recording.tracks.length>1?"Prévenez les participants. Sans casque, le son des haut-parleurs est retiré de votre micro après l'appel.":"Prévenez les participants.")));
   stage.append(box,button(t("Abandonner"),"link",()=>{
     openDialog(t("Abandonner cet enregistrement ?"),true);
     const row=el("div","actions");
@@ -140,8 +142,9 @@ function showSilence(tr){
   box.dataset.now=now; box.hidden=!tr; box.replaceChildren();
   if(!tr) return;
   if(!tr.pc) return box.append(el("strong","",t("Votre micro n'envoie aucun son")),el("p","",t("Vérifiez qu'il n'est pas coupé, et que le navigateur utilise le bon.")));
-  const steps=el("ol");
+  const steps=el("ol"), tab=recording.streams[0].getVideoTracks()[0]?.getSettings().displaySurface==="browser";
   steps.append(...["Dans Windows, choisissez votre casque comme sortie par défaut (Paramètres, Son).","Repartagez l'écran entier, avec le son du système activé."].map(x=>el("li","",t(x))));
+  if(tab) steps.replaceChildren(el("li","",t("Vous partagez un onglet : seul le son de cet onglet est enregistré.")),el("li","",t("Repartagez l'écran entier, avec le son du système activé.")));
   box.append(el("strong","",t(tr.heard?"Plus aucun son du PC depuis une minute":"Aucun son du PC n'est enregistré")),
     el("p","",t("Normal si personne ne parle et que rien ne joue. Sinon, la voix des autres manquera :")),
     steps,button(t("Repartager le son"),"secondary",shareAgain));

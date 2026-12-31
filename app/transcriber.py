@@ -21,6 +21,7 @@ from typing import Callable
 
 from app.config import Config
 from app.review import timed_words
+from app.sound import CLEAN_MIC
 
 logger = logging.getLogger(__name__)
 
@@ -188,14 +189,29 @@ def _transcribe_sync(
         # Each track is written apart: only the merged call may look finished.
         job_dir = config.project_dir / "output" / "jobs" / str(job_id)
         tracks = job_dir / "tracks"
-        mic = _transcribe_audio(mic_path, config, job_id=job_id, language=language, out_dir=tracks / "mic")
+        heard = _without_echo(mic_path, file_path, job_dir)
+        mic = _transcribe_audio(heard, config, job_id=job_id, language=language, out_dir=tracks / "mic")
         call = _transcribe_audio(*others, out_dir=tracks / "call")
         meta = _merge_tracks(call, mic, mic_path, job_dir)
+        logger.info("Echo removed from the microphone: %s", heard != mic_path)
         shutil.rmtree(tracks, ignore_errors=True)
         return meta
     finally:
         if {p.suffix.lower() for p in (file_path, mic_path) if p} & VIDEO_EXTS:
             extracted_wav(config.project_dir, job_id or file_path.stem).unlink(missing_ok=True)
+
+
+def _without_echo(mic: Path, call: Path, job_dir: Path) -> Path:
+    """On loudspeakers the microphone hears the call too. The recording is kept as
+    it was: a copy is cleaned. Without it, the repeated text is still removed below."""
+    clean = job_dir / CLEAN_MIC
+    try:
+        from app.echo import clean_track
+        return clean if clean_track(mic, call, clean) else mic
+    except Exception:  # noqa: BLE001 - a call must never be lost for its echo
+        logger.exception("Echo removal failed, the microphone is used as recorded")
+        clean.unlink(missing_ok=True)
+        return mic
 
 
 ME, OTHERS = "Moi", "Autres"
