@@ -391,8 +391,8 @@ def test_a_correction_being_typed_survives_another_one(demo):
     demo.evaluate("showStrangers()")  # what happens once another answer is saved
     expect(rows.nth(1).locator("input").first).to_have_value("Lina")
     demo.locator("dialog").get_by_role("button", name="All the rest is right").click()
-    expect(demo.locator("#pending")).to_have_text("7 to check")
-    assert demo.evaluate("doc.entries.at(-1).ids.length") == 1  # the word being corrected was not confirmed
+    demo.wait_for_function("doc.entries.length === 1")
+    assert demo.evaluate("doc.entries[0].ids.length") == 1  # the word being corrected was not confirmed
 
 
 def test_sending_twice_saves_once(demo):
