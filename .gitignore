@@ -16,9 +16,7 @@ profiles/*
 !profiles/exemple-fondateur.yaml
 !profiles/TEMPLATE.yaml.example
 
-# Bench: real calls, and what models heard in them, stay on the machine.
-bench/calls/*
-!bench/calls/.gitkeep
-bench/results/*
-!bench/results/.gitkeep
+# Bench recordings and results, and private files: they stay on your machine.
+bench/calls/
+bench/results/
 prive/

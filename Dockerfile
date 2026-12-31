@@ -8,8 +8,11 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         python3 python3-pip \
+        libpython3.10 \
         ffmpeg curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
+# libpython3.10 provides libpython3.10.so.1.0, which torchcodec's FFmpeg backend loads
+# (without it, pyannote/whisperx warn that libtorchcodec cannot load).
 
 WORKDIR /app
 COPY requirements.txt .

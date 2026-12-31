@@ -18,7 +18,7 @@ Record a call from your browser, or drop in a recording. saidwhat writes the tex
 - **It knows the names it gets wrong.** Speech models write "le vélo" for the company Levéo, every time. Teach a name once: saidwhat finds the other places by spelling and by sound, you listen, and accept them one by one or all together.
 - **Nothing changes behind your back.** What the machine heard is kept as is. Your corrections are a separate list, visible in the text, and all of them can be undone.
 - **The report has evidence.** Summary, decisions, actions, open questions: each line cites its sentences, a second pass checks them, and what does not hold is set apart. Ask your own questions the same way.
-- **The sound stays with you**, and so does the text unless you say otherwise. Transcription runs on your GPU with [WhisperX](https://github.com/m-bain/whisperX) and [pyannote](https://huggingface.co/pyannote/speaker-diarization-3.1). See [100 % local](#100--local).
+- **The sound stays with you**, and so does the text unless you say otherwise. Transcription runs on your GPU with [WhisperX](https://github.com/m-bain/whisperX) and [pyannote](https://huggingface.co/pyannote/speaker-diarization-community-1). See [100 % local](#100--local).
 - **You can take everything out**: Markdown, TXT, SRT subtitles, JSON, MP3.
 
 ![The report: each decision and action with the moment it was said](.github/assets/report.png)
@@ -60,7 +60,7 @@ Three programs do the work, and all three can run on your machine:
 | Step | What runs | Where |
 |---|---|---|
 | Speech to text | Whisper `large-v3`, through WhisperX | Always on your machine |
-| Who is speaking | pyannote 3.1 | Always on your machine |
+| Who is speaking | pyannote community-1 | Always on your machine |
 | Report, questions, titles | A language model | Your machine with **Ollama**, or online with OpenRouter if you choose it |
 
 To write reports without anything leaving:
@@ -113,8 +113,7 @@ Everything is a plain file in `output/jobs/<job_id>/`. No database, no account, 
 - Linux with an **NVIDIA GPU** and a recent driver (8 GB+ of VRAM recommended for `large-v3`; smaller models work with less, set in `config.yaml`).
 - **Docker** Engine 20.10+ with the Compose v2 plugin and the **NVIDIA Container Toolkit**, or Python 3.10+ and `ffmpeg` to run without Docker.
 - A **Hugging Face token** for speaker diarization. Accept the model terms first:
-  [speaker-diarization-3.1](https://huggingface.co/pyannote/speaker-diarization-3.1) and
-  [segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0). Without it, transcription still works but speakers aren't detected.
+  [speaker-diarization-community-1](https://huggingface.co/pyannote/speaker-diarization-community-1). Without it, transcription still works but speakers aren't detected.
 - For reports: a local **[Ollama](https://ollama.com)**, or an [OpenRouter](https://openrouter.ai/keys) key (see [100 % local](#100--local)).
 
 ## Run without Docker

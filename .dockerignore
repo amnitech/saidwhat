@@ -19,5 +19,6 @@ profiles/*
 !profiles/exemple-fondateur.yaml
 !profiles/TEMPLATE.yaml.example
 
+# The bench has its own images; private files never enter an image.
 bench/
 prive/
