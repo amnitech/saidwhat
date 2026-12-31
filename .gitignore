@@ -15,3 +15,8 @@ profiles/*
 !profiles/default.yaml
 !profiles/exemple-fondateur.yaml
 !profiles/TEMPLATE.yaml.example
+
+# Bench recordings and results, and private files: they stay on your machine.
+bench/calls/
+bench/results/
+prive/
