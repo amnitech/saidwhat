@@ -7,4 +7,5 @@ pyyaml
 httpx
 python-multipart
 pydantic
+numpy
 wordfreq

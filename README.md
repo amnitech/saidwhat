@@ -49,7 +49,8 @@ Open **http://127.0.0.1:8501**. The first transcription downloads about 4 GB of 
 Click **Record a call**, share your **entire screen with its audio**, and talk. saidwhat keeps two tracks: the computer (the others) and your microphone (you), so it knows what you said without guessing. The picture is not recorded.
 
 - Works in **Chrome and Edge on a computer**. Firefox and Safari don't share the computer's sound: use *Microphone only* there.
-- **Wear a headset**, or your microphone hears the others too. Repeated passages are removed, and the transcript says so.
+- **Headset or loudspeakers.** On loudspeakers your microphone hears the others too: after the call, saidwhat subtracts the computer track from it (`app/echo.py`). Your original recording is kept. Loud, distorting loudspeakers or an echoing room leave a little of it: a headset remains the safest.
+- **Share the entire screen, not a tab**: a tab only gives its own sound.
 - If the tab closes or the browser crashes, the home page offers the recording again: a copy is kept in the browser every second until the server has it.
 - **Tell the participants** they are being recorded.
 - Open the app at `http://localhost:8501`: browsers refuse the microphone on a plain `http://` network address.

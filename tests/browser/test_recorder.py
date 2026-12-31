@@ -140,3 +140,25 @@ def test_an_allowed_microphone_opens_before_the_capture(page):  # noqa: F811
     expect(page.locator("#recStop")).to_be_visible()
     assert page.evaluate("order") == ["getUserMedia", "getDisplayMedia"]
     assert page.evaluate("[recording.tracks[0].pc, recording.streams[0].getVideoTracks().length]") == [True, 1]
+
+
+def test_a_silent_tab_is_named_as_such(page):  # noqa: F811
+    page.evaluate(SCREEN)
+    page.evaluate("""() => { const f = MediaStreamTrack.prototype.getSettings;
+        MediaStreamTrack.prototype.getSettings = function () { return {...f.call(this), displaySurface: 'browser'} }; }""")
+    page.click("#recCall")
+    expect(page.locator("#recStop")).to_be_visible()
+    page.evaluate("recording.tracks[0].since -= 8000")
+    expect(page.locator("#recAlarm")).to_contain_text("You are sharing a tab")
+
+
+def test_the_browser_only_cancels_echo_without_a_call(page):  # noqa: F811
+    page.evaluate(SCREEN)
+    page.evaluate("""() => { window.cancel = []; const m = navigator.mediaDevices, f = m.getUserMedia.bind(m);
+        m.getUserMedia = c => { window.cancel.push(c.audio.echoCancellation); return f(c) }; }""")
+    page.click("#recCall")
+    page.get_by_role("button", name="Discard").click()
+    page.get_by_role("button", name="Erase").click()
+    page.click("#recMic")
+    expect(page.locator("#recStop")).to_be_visible()
+    assert page.evaluate("window.cancel") == [False, True]

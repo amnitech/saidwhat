@@ -12,6 +12,7 @@ from app.vocabulary import write_json
 
 _lock = threading.Lock()
 RATE = 4000
+CLEAN_MIC = "micro.flac"  # the microphone without the loudspeakers, see echo.py
 
 
 def prepare(folder: Path, source: Path, mic: Path | None) -> dict:
@@ -25,6 +26,8 @@ def prepare(folder: Path, source: Path, mic: Path | None) -> dict:
             raise FileNotFoundError(source)
         folder.mkdir(parents=True, exist_ok=True)
         draft = folder / "listen.tmp.mp3"
+        if (folder / CLEAN_MIC).is_file():
+            mic = folder / CLEAN_MIC  # otherwise the others would be heard twice
         inputs = ["-i", str(source)]
         mix = ["-map", "0:a:0"]
         if mic and mic.is_file():
