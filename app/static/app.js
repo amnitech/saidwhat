@@ -294,8 +294,8 @@ function render(){
   else {
     if(doc.warnings.length) notice.append(el("span","",doc.warnings.map(w=>t(w)).join(" ")));
     const n=doc.strangers.length;
-    if(view==="text" && words.length && n) notice.append(el("span","",count(n,"{n} nom ou mot inconnu à confirmer.","{n} noms ou mots inconnus à confirmer.")),button(t("Les revoir"),"link",showStrangers));
-    else if(view==="text" && words.length && !left && !doc.entries.length) notice.append(el("span","",t("Aucun mot proche de votre vocabulaire, aucun mot inconnu. Le reste n'a pas été vérifié.")));
+    if(view==="text" && words.length && n) notice.append(el("span","",count(n,"{n} nom ou mot inconnu à confirmer.","{n} noms ou mots inconnus à confirmer.")),button(t("Les revoir"),"link",()=>{ drafts.clear(); showStrangers() }));
+    else if(view==="text" && words.length && !left && !doc.entries.length) notice.append(el("span","",t(doc.strangers_sought?"Aucun mot proche de votre vocabulaire, aucun mot inconnu. Le reste n'a pas été vérifié.":"Aucun mot proche de votre vocabulaire. Le reste n'a pas été vérifié.")));
   }
   notice.hidden=!notice.childNodes.length;
   if(view==="text") transcript();
@@ -451,6 +451,8 @@ function showDoubts(list,listen=false){
 }
 $("#pending").onclick=()=>showDoubts(pending());
 // Names and unknown words, one question each for the whole recording.
+const drafts=new Map();  // corrections being typed, kept while another one is saved
+let settling=false;
 function showStrangers(){
   openDialog(t("Noms et mots inconnus"));
   if(!doc.strangers.length){
@@ -460,8 +462,11 @@ function showStrangers(){
   details.append(el("p","sub",t("Écoutez, puis confirmez ou corrigez : votre réponse vaut pour tout l'enregistrement.")));
   for(const s of doc.strangers) details.append(strangerRow(s));
   if(doc.strangers.length>1){
-    const all=doc.strangers;
-    details.append(button(t("Tout le reste est juste"),"secondary full",()=>settleStrangers(all,t("Mots confirmés"))));
+    // A word somebody has started to correct is not right.
+    details.append(button(t("Tout le reste est juste"),"secondary full",()=>{
+      const rest=doc.strangers.filter(s=>!drafts.has(s.text));
+      if(rest.length) settleStrangers(rest,t("Mots confirmés"));
+    }));
   }
 }
 function strangerRow(s){
@@ -480,28 +485,42 @@ function strangerRow(s){
     button(t("Juste"),"secondary",()=>settleStrangers([s],t(s.name?"Confirmé et retenu":"Mot confirmé"),s.name),"check"),
     button(t("Corriger"),"secondary",()=>fixStranger(s,actions),"pencil"));
   row.append(head,hear,actions);
+  if(drafts.has(s.text)) fixStranger(s,actions,false);
   return row;
 }
-function fixStranger(s,actions){
+function fixStranger(s,actions,focus=true){
   const form=el("form","fix"), input=el("input"), keep=el("label","keep"), box=el("input");
-  input.value=s.text; input.maxLength=80; input.setAttribute("aria-label",t("Nouvelle écriture"));
+  input.value=drafts.get(s.text)??s.text; input.maxLength=80; input.setAttribute("aria-label",t("Nouvelle écriture"));
   box.type="checkbox"; box.checked=true; keep.append(box,t("Retenir pour la prochaine fois"));
   const ok=button(s.places.length>1?t("Corriger les {n} passages",{n:s.places.length}):t("Corriger"),"primary"); ok.type="submit"; ok.onclick=null;
   form.append(input);
   for(const other of s.like) form.append(button(other,"link",()=>{ input.value=other; input.oninput(); input.focus() }));
   form.append(keep,ok);
-  input.oninput=()=>ok.disabled=!input.value.trim() || input.value.trim()===s.text;
+  input.oninput=()=>{
+    ok.disabled=!input.value.trim() || input.value.trim()===s.text;
+    ok.disabled ? drafts.delete(s.text) : drafts.set(s.text,input.value);
+  };
   form.onsubmit=e=>{ e.preventDefault(); if(!ok.disabled) settleStrangers([s],t("{n} corrections appliquées",{n:s.places.length}),box.checked,input.value.trim()) };
-  input.oninput(); actions.replaceWith(form); input.focus(); input.select();
+  input.oninput(); actions.replaceWith(form);
+  if(focus){ input.focus(); input.select() }
 }
 async function settleStrangers(list,message,learn=false,value=null){
-  if(busy) return;
+  if(busy || settling) return;
+  settling=true;
+  try { await settleNow(list,message,learn,value) } finally { settling=false }
+}
+async function settleNow(list,message,learn,value){
   const mine=visit, vocabulary=doc.vocabulary, places=list.flatMap(s=>s.places), changes={}, at=details.scrollTop;
   if(value!=null) for(const p of places){
-    changes[p.first]=p.before+value+p.after;
+    // « D'Angello » is asked about as Angello: the whole name may be typed back.
+    const flat=x=>x.toLowerCase().replace(/’/g,"'");
+    changes[p.first]=(flat(value).startsWith(flat(p.before))?"":p.before)+value+p.after;
     for(let i=p.first+1;i<=p.last;i++) changes[i]="";
   }
-  if(!await commit({ids:places.map(p=>p.first+"-"+p.last+"-ok"),changes,index:places[0].first},message)){ dialog.close(); return }
+  const done=await commit({ids:places.map(p=>p.first+"-"+p.last+"-ok"),changes,index:places[0].first},message);
+  if(mine!==visit) return;  // another recording is open: its dialog is not ours
+  if(!done){ dialog.close(); return }
+  for(const s of list) drafts.delete(s.text);
   if(learn) try {
     await api("/vocabularies/"+vocabulary+"/terms",{json:{op:"learn",term:value??list[0].text,heard:value!=null?list[0].text:null}});
     await refresh();

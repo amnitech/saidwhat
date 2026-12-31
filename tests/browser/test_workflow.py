@@ -374,3 +374,42 @@ def test_nothing_found_does_not_claim_the_text_is_right(page):
     page.locator("#title").wait_for()
     expect(page.locator("#pending")).to_have_text("Nothing close to the vocabulary")
     expect(page.locator("#notice")).to_contain_text("The rest was not checked.")
+
+
+def two_strangers(page):
+    """The demo has one unknown name, in two places: make it two questions."""
+    page.evaluate("""() => { const [s]=doc.strangers;
+        doc.strangers=[{...s,places:[s.places[0]]},{...s,text:"D'Angello",places:[{...s.places[1],before:"D'"}]}]; render(); }""")
+    page.get_by_role("button", name="Review them").click()
+
+
+def test_a_correction_being_typed_survives_another_one(demo):
+    two_strangers(demo)
+    rows = demo.locator("dialog .stranger")
+    rows.nth(1).get_by_role("button", name="Correct").click()
+    rows.nth(1).locator("input").first.fill("Lina")
+    demo.evaluate("showStrangers()")  # what happens once another answer is saved
+    expect(rows.nth(1).locator("input").first).to_have_value("Lina")
+    demo.locator("dialog").get_by_role("button", name="All the rest is right").click()
+    expect(demo.locator("#pending")).to_have_text("7 to check")
+    assert demo.evaluate("doc.entries.at(-1).ids.length") == 1  # the word being corrected was not confirmed
+
+
+def test_sending_twice_saves_once(demo):
+    demo.get_by_role("button", name="Review them").click()
+    demo.locator("dialog").get_by_role("button", name="Correct").click()
+    demo.locator(".fix input").first.fill("Leïa")
+    demo.route("**/terms", lambda r: (time.sleep(0.4), r.continue_()))
+    demo.evaluate("""() => { const f=document.querySelector('.fix'), i=f.querySelector('input'); f.requestSubmit(); i.value='Lia'; i.oninput();
+        window.again=setInterval(()=>f.requestSubmit(),40); setTimeout(()=>clearInterval(window.again),350); }""")
+    expect(demo.locator("dialog")).to_contain_text("All confirmed")
+    assert demo.evaluate("doc.entries.length") == 1
+    expect(demo.locator(".changed", has_text="Leïa")).to_have_count(2)
+
+
+def test_a_whole_name_typed_back_keeps_one_prefix(demo):
+    two_strangers(demo)
+    demo.locator(".stranger").nth(1).get_by_role("button", name="Correct").click()
+    demo.locator(".fix input").first.fill("D’Angelo")
+    demo.locator(".fix input").first.press("Enter")
+    expect(demo.locator(".changed", has_text="Angelo")).to_have_text("D’Angelo.")

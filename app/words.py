@@ -78,6 +78,10 @@ def _frequency(word: str, language: str) -> float | None:
     return max(here, zipf_frequency(word, "fr"), zipf_frequency(word, "en"))
 
 
+def can_find_strangers(language: str) -> bool:
+    return _frequency("a", language) is not None
+
+
 def find_strangers(words: list[str], breaks: set[int], skip: set[int], known: set[str], language: str = "fr") -> list[dict]:
     """Names and words no dictionary holds, each with every place it was written.
     A name is a capital inside a sentence, on a word that is not an everyday one.

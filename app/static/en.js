@@ -16,6 +16,7 @@ const EN = {
   "Annuler et supprimer": "Cancel and delete",
   "Arrêter et écrire le texte": "Stop and write the text",
   "Aucun mot proche de votre vocabulaire, aucun mot inconnu. Le reste n'a pas été vérifié.": "Nothing close to your vocabulary, no unknown word. The rest was not checked.",
+  "Aucun mot proche de votre vocabulaire. Le reste n'a pas été vérifié.": "Nothing close to your vocabulary. The rest was not checked.",
   "Rien de proche du vocabulaire": "Nothing close to the vocabulary",
   "Doutes traités": "Doubts settled",
   "{n} nom ou mot inconnu à confirmer.": "{n} unknown name or word to confirm.",

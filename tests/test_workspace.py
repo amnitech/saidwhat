@@ -11,6 +11,7 @@ import app.analyzer as analyzer
 import app.main as main_mod
 from app import brief, review, vocabulary, workspace
 from app.main import _load_jobs_from_disk, app, jobs
+from app import words as words_mod
 from app.words import find_doubts, find_strangers
 from tests import phrases
 from tests.fakes import fake_transcriber
@@ -463,3 +464,13 @@ def test_confirming_settles_and_correcting_changes_every_place(demo):
         assert len(back["strangers"]) == 1
     demo.post(f"/api/vocabularies/{back['vocabulary']}/terms", json={"op": "learn", "term": "Léa"})
     assert see(demo)["strangers"] == []
+
+
+def test_the_screen_knows_when_unknown_words_were_not_looked_for(demo, monkeypatch):
+    assert see(demo)["strangers_sought"] is True
+    monkeypatch.setattr("app.words.zipf_frequency", None)
+    words_mod._frequency.cache_clear()
+    review.forget("demo00000000")
+    now = see(demo)
+    words_mod._frequency.cache_clear()
+    assert now["strangers_sought"] is False and now["strangers"] == []

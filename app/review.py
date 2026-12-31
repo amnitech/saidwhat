@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 
 from app import vocabulary
-from app.words import find_doubts, find_strangers, plain, rarity, split_word
+from app.words import can_find_strangers, find_doubts, find_strangers, plain, rarity, split_word
 from app.vocabulary import write_json
 
 _locks: dict[str, threading.RLock] = {}
@@ -162,6 +162,11 @@ def _flat(data: dict) -> tuple[list[str], set[int], list[tuple]]:
 def _settled(ids: set[str]) -> set[int]:
     """A refused proposal is settled where it was made, not elsewhere."""
     return {j for d in ids for j in range(int(d.split("-")[0]), int(d.split("-")[1]) + 1)}
+
+
+def looks_for_strangers(data: dict) -> bool:
+    """Whether an empty list means that nothing was found, or that nothing was looked for."""
+    return can_find_strangers(data.get("language") or "fr")
 
 
 def strangers(job_id: str, data: dict, state: dict) -> list[dict]:
