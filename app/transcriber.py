@@ -222,6 +222,17 @@ def _is_echo(seg: dict, others: list[dict]) -> bool:
     return len(extra) <= len(said) // 8 and not any(w in _MEANING or w.isdigit() for w in extra)
 
 
+def _is_mute(path: str) -> bool:
+    """Not a call where nobody spoke: a track that never carried any sound."""
+    try:
+        said = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", path, "-vn", "-af", "volumedetect",
+                               "-f", "null", "-"], capture_output=True, text=True, errors="replace").stderr
+    except FileNotFoundError:
+        return False
+    loudest = re.search(r"max_volume: (-?[\d.]+|-inf) dB", said)
+    return bool(loudest) and float(loudest.group(1)) < -60
+
+
 def _merge_tracks(call: dict, mic: dict, mic_path: Path, job_dir: Path) -> dict:
     """Interleave the two tracks of a recorded call and rewrite the outputs.
     The microphone is one known person: no model has to guess who that is."""
@@ -236,7 +247,8 @@ def _merge_tracks(call: dict, mic: dict, mic_path: Path, job_dir: Path) -> dict:
         warnings.append(f"{len(mine) - len(kept)} passage(s) du micro retiré(s) : ils répétaient "
                         "le son de l'appel. Un casque évite cet écho.")
     if not others:
-        warnings.append("Aucune parole dans le son du PC.")
+        warnings.append("Le son du PC est resté muet pendant tout l'enregistrement : la voix des autres n'a pas été captée."
+                        if _is_mute(call["source"]) else "Aucune parole dans le son du PC.")
     if not mine:
         warnings.append("Aucune parole dans le micro.")
     meta = {

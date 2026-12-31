@@ -1,5 +1,7 @@
 """A recorded call: the computer on one track, the microphone on the other."""
 import json
+import shutil
+import subprocess
 import types
 from pathlib import Path
 
@@ -100,3 +102,12 @@ def test_both_tracks_are_kept_then_erased(client, project):  # noqa: F811
     assert client.get(f"/api/jobs/{job_id}").json()["mic_path"]
     client.delete(f"/api/jobs/{job_id}?delete_files=true&delete_audio=true")
     assert not folder.exists()
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+@pytest.mark.parametrize("sound, mute", [("anullsrc=r=48000", True), ("sine=440", False)])
+def test_a_mute_track_is_told_from_one_without_speech(tmp_path, sound, mute):
+    from app.transcriber import _is_mute
+    track = tmp_path / "track.wav"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", sound, "-t", "1", str(track)], check=True)
+    assert _is_mute(str(track)) is mute

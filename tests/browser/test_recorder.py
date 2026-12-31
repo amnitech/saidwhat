@@ -95,3 +95,48 @@ def test_sharing_without_sound_is_explained(page):  # noqa: F811
     page.click("#recCall")
     expect(page.locator("#feedback")).to_contain_text("was not shared")
     expect(page.locator("#recCall")).to_be_enabled()
+
+
+# A shared screen whose sound can be turned on and off.
+SCREEN = """() => { window.shares = 0; navigator.mediaDevices.getDisplayMedia = async () => {
+    window.shares++; const c = new AudioContext(), o = c.createOscillator(), g = c.createGain(), d = c.createMediaStreamDestination();
+    g.gain.value = window.loud || 0; o.connect(g).connect(d); o.start(); await c.resume();
+    d.stream.addTrack(document.createElement('canvas').captureStream(1).getVideoTracks()[0]); return d.stream; }; }"""
+
+
+def test_a_silent_computer_is_said_and_can_be_shared_again(page):  # noqa: F811
+    page.evaluate(SCREEN)
+    page.click("#recCall")
+    expect(page.locator("#recMicro .state")).to_have_text("Receiving")
+    expect(page.locator("#recPc .state")).to_have_text("Nothing yet")
+    page.evaluate("recording.tracks[0].since -= 8000")
+    expect(page.locator("#recAlarm")).to_contain_text("No computer sound is being recorded")
+    page.evaluate("window.loud = .5")
+    page.get_by_role("button", name="Share the sound again").click()
+    expect(page.locator("#recPc .state")).to_have_text("Receiving")
+    expect(page.locator("#recAlarm")).to_be_hidden()
+    assert page.evaluate("[shares, recording.tracks.length, recording.streams.length]") == [2, 2, 2]
+    page.click("#recStop")
+    shows(page, "Words of Appel")
+
+
+def test_refusing_to_share_again_changes_nothing(page):  # noqa: F811
+    page.evaluate(SCREEN)
+    page.click("#recCall")
+    expect(page.locator("#recStop")).to_be_visible()
+    page.evaluate("""() => { recording.tracks[0].since -= 8000;
+        navigator.mediaDevices.getDisplayMedia = async () => { throw new DOMException('', 'NotAllowedError') }; }""")
+    page.get_by_role("button", name="Share the sound again").click()
+    expect(page.locator("#feedback")).to_contain_text("goes on as before")
+    assert page.evaluate("recording.tracks.every(t => t.rec.state === 'recording')")
+
+
+def test_an_allowed_microphone_opens_before_the_capture(page):  # noqa: F811
+    page.evaluate(SCREEN)
+    page.evaluate("""() => { window.order = []; const m = navigator.mediaDevices;
+        for (const k of ['getUserMedia', 'getDisplayMedia']) { const f = m[k].bind(m); m[k] = (...a) => { order.push(k); return f(...a) } }
+        navigator.permissions.query = async () => ({state: 'granted'}); }""")
+    page.click("#recCall")
+    expect(page.locator("#recStop")).to_be_visible()
+    assert page.evaluate("order") == ["getUserMedia", "getDisplayMedia"]
+    assert page.evaluate("[recording.tracks[0].pc, recording.streams[0].getVideoTracks().length]") == [True, 1]
