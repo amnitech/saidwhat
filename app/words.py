@@ -66,6 +66,67 @@ def _is_common(word: str) -> bool:
     return max(zipf_frequency(word, "fr"), zipf_frequency(word, "en")) >= 3.6
 
 
+@lru_cache(maxsize=50_000)
+def _frequency(word: str, language: str) -> float | None:
+    """How usual a word is, from 0 (in no dictionary) to 8. None when nothing can tell."""
+    if zipf_frequency is None:
+        return None
+    try:
+        here = zipf_frequency(word, language)
+    except LookupError:  # a language without a word list: every word would look unknown
+        return None
+    return max(here, zipf_frequency(word, "fr"), zipf_frequency(word, "en"))
+
+
+def find_strangers(words: list[str], breaks: set[int], skip: set[int], known: set[str], language: str = "fr") -> list[dict]:
+    """Names and words no dictionary holds, each with every place it was written.
+    A name is a capital inside a sentence, on a word that is not an everyday one.
+    `known` are the words of the vocabulary, `skip` the places already settled."""
+    parts = [split_word(w) for w in words]
+    inside, unknown = set(), set()  # keys written like a name; places in no dictionary
+    opening = True
+    for i, (before, core, after) in enumerate(parts):
+        opening = opening or i in breaks
+        key = plain(core)
+        if len(core) >= 3 and not any(c.isdigit() for c in core) and key not in known and not re.search(r"(.)\1\1", key):
+            usual = [f for p in re.split(r"[-'’]", core.lower()) if len(p) >= 3 and (f := _frequency(p, language)) is not None]
+            if usual and min(usual) == 0:
+                unknown.add(i)
+            # Every sentence opens with a capital: there, only a rare word is taken for a name.
+            if usual and core[0].isupper() and min(usual) < (2.5 if opening else 4):
+                inside.add(key)
+        opening = bool(re.search(r"[.!?…:]", after)) or not core
+    alone = [i not in skip and (i in unknown or (parts[i][1][:1].isupper() and plain(parts[i][1]) in inside))
+             for i in range(len(words))]
+    found: dict[str, dict] = {}
+    i = 0
+    while i < len(words):
+        if not alone[i]:
+            i += 1
+            continue
+        last = i
+        # "Hayet Bandou" is one name, not two questions.
+        while (last + 1 < len(words) and last - i < 2 and alone[last + 1] and last + 1 not in breaks and not parts[last][2]
+               and not parts[last + 1][0] and parts[last][1][0].isupper() and parts[last + 1][1][0].isupper()):
+            last += 1
+        text = " ".join(parts[j][1] for j in range(i, last + 1))
+        entry = found.setdefault(text, {"text": text, "name": text[0].isupper(), "places": [], "like": []})
+        entry["places"].append({"first": i, "last": last, "before": parts[i][0], "after": parts[last][2]})
+        i = last + 1
+    # Two writings of one name are the best clue that one is wrong: side by side.
+    families: dict[str, list[dict]] = {}
+    for entry in found.values():
+        key = sound(entry["text"]) or entry["text"]
+        near = key if key in families else next((k for k in families if min(len(k), len(key)) >= 4 and _one_edit(k, key)), key)
+        families.setdefault(near, []).append(entry)
+    for family in families.values():
+        family.sort(key=lambda e: -len(e["places"]))
+        for entry in family:
+            entry["like"] = [e["text"] for e in family if e is not entry]
+    order = sorted(families.values(), key=lambda f: (-sum(len(e["places"]) for e in f), f[0]["places"][0]["first"]))
+    return [entry for family in order for entry in family]
+
+
 def rarity(word: str, language: str = "fr") -> float:
     """0 for an everyday word, up to 6 for one nobody uses."""
     if zipf_frequency is None:

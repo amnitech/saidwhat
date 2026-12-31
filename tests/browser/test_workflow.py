@@ -212,7 +212,7 @@ def test_everything_can_be_reviewed_from_the_keyboard(demo):
         demo.keyboard.press("y" if left % 2 else "x")
         expect(demo.locator("#pending")).to_have_text(f"{left} to check")
     demo.keyboard.press("y")
-    expect(demo.locator("#pending")).to_have_text("Reviewed")
+    expect(demo.locator("#pending")).to_have_text("Doubts settled")
 
 
 def test_a_word_corrected_by_hand_teaches_the_vocabulary(demo):
@@ -338,3 +338,39 @@ def test_a_glossary_is_pasted_and_used(page):
     expect(page.locator("#pending")).to_have_text("1 to check")
     page.get_by_role("button", name="Yes").click()
     shows(page, "Swords of meeting.mp3")
+
+
+def test_unknown_names_are_confirmed_or_corrected_everywhere(demo):
+    expect(demo.locator("#notice")).to_contain_text("1 unknown name or word to confirm.")
+    demo.get_by_role("button", name="Review them").click()
+    dialog = demo.locator("dialog")
+    lea = dialog.locator(".stranger", has_text="Léa").first
+    expect(lea).to_contain_text("2 times")
+    lea.get_by_role("button", name="Correct").click()
+    save = dialog.get_by_role("button", name="Correct all 2")
+    expect(save).to_be_disabled()
+    dialog.locator(".fix input").first.fill("Leïa")
+    dialog.locator(".fix input").first.press("Enter")
+    expect(demo.locator(".changed", has_text="Leïa")).to_have_count(2)
+    expect(dialog).to_contain_text("All confirmed")
+    demo.keyboard.press("Escape")
+    expect(demo.locator("#notice")).to_be_hidden()
+    demo.click("[data-view=lexicon]")
+    expect(demo.locator(".row", has_text="Leïa")).to_contain_text("“Léa”")
+
+
+def test_a_confirmed_name_is_remembered_and_can_be_undone(demo):
+    demo.get_by_role("button", name="Review them").click()
+    demo.locator("dialog").get_by_role("button", name="Right", exact=True).click()
+    expect(demo.locator("dialog")).to_contain_text("All confirmed")
+    demo.keyboard.press("Escape")
+    expect(demo.locator(".changed")).to_have_count(0)
+    demo.click("[data-view=lexicon]")
+    expect(demo.locator(".row", has_text="Léa")).to_have_count(1)
+
+
+def test_nothing_found_does_not_claim_the_text_is_right(page):
+    drop(page, "call.mp3")
+    page.locator("#title").wait_for()
+    expect(page.locator("#pending")).to_have_text("Nothing close to the vocabulary")
+    expect(page.locator("#notice")).to_contain_text("The rest was not checked.")

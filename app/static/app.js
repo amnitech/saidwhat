@@ -284,14 +284,19 @@ function render(){
   content.classList.toggle("editing",editing);
   const left=pending().length, p=$("#pending");
   // "Nothing found" is not "checked": say which one it is.
-  p.textContent=left?t("{n} à vérifier",{n:left}):doc.entries.length?t("Relu"):t("Aucun doute trouvé");
+  p.textContent=left?t("{n} à vérifier",{n:left}):doc.entries.length?t("Doutes traités"):t("Rien de proche du vocabulaire");
   p.disabled=!left; p.classList.toggle("done",!left);
   if(!left && doc.entries.length) p.prepend(icon("check"));
   $("#prev").disabled=$("#next").disabled=!left;
   const notice=$("#notice"); notice.replaceChildren();
   if(editing) notice.append(t("Choisissez le mot à modifier."),button(t("Terminer"),"link",toggleEdit));
   else if(view==="brief" && doc.report?.outdated) notice.append(t("Ce compte rendu est antérieur à vos corrections."),button(t("Refaire"),"link",()=>orderReport()));
-  else if(doc.warnings.length) notice.append(el("span","",doc.warnings.map(w=>t(w)).join(" ")));
+  else {
+    if(doc.warnings.length) notice.append(el("span","",doc.warnings.map(w=>t(w)).join(" ")));
+    const n=doc.strangers.length;
+    if(view==="text" && words.length && n) notice.append(el("span","",count(n,"{n} nom ou mot inconnu à confirmer.","{n} noms ou mots inconnus à confirmer.")),button(t("Les revoir"),"link",showStrangers));
+    else if(view==="text" && words.length && !left && !doc.entries.length) notice.append(el("span","",t("Aucun mot proche de votre vocabulaire, aucun mot inconnu. Le reste n'a pas été vérifié.")));
+  }
   notice.hidden=!notice.childNodes.length;
   if(view==="text") transcript();
   if(view==="brief") report();
@@ -445,6 +450,66 @@ function showDoubts(list,listen=false){
   }
 }
 $("#pending").onclick=()=>showDoubts(pending());
+// Names and unknown words, one question each for the whole recording.
+function showStrangers(){
+  openDialog(t("Noms et mots inconnus"));
+  if(!doc.strangers.length){
+    details.append(el("p","sub",t("Tout est confirmé. Un mot faux mais courant, lui, n'est pas repéré.")));
+    return;
+  }
+  details.append(el("p","sub",t("Écoutez, puis confirmez ou corrigez : votre réponse vaut pour tout l'enregistrement.")));
+  for(const s of doc.strangers) details.append(strangerRow(s));
+  if(doc.strangers.length>1){
+    const all=doc.strangers;
+    details.append(button(t("Tout le reste est juste"),"secondary full",()=>settleStrangers(all,t("Mots confirmés"))));
+  }
+}
+function strangerRow(s){
+  const row=el("div","stranger"), first=s.places[0], seg=doc.segments[words[first.first].seg];
+  row.dataset.word=s.text;
+  let turn=0;
+  const hear=button("","evidence",()=>{ excerpt(s.places[turn%s.places.length],hear); turn++ }), text=el("span");
+  const from=Math.max(seg.first,first.first-6), to=Math.min(seg.last,first.last+6);
+  if(from>seg.first) text.append("… ");
+  for(let i=from;i<=to;i++) if(edits[i]!=="") text.append(i>=first.first&&i<=first.last?el("strong","accent",words[i].w):edits[i]??words[i].w," ");
+  if(to<seg.last) text.append("…");
+  hear.append(hasSound?playLabel(first.start):el("time","",fmt(first.start)),text); hear.disabled=!hasSound;
+  const head=el("h3","",s.text), actions=el("div","actions");
+  if(s.places.length>1) head.append(el("span","sub",t("{n} fois",{n:s.places.length})));
+  actions.append(
+    button(t("Juste"),"secondary",()=>settleStrangers([s],t(s.name?"Confirmé et retenu":"Mot confirmé"),s.name),"check"),
+    button(t("Corriger"),"secondary",()=>fixStranger(s,actions),"pencil"));
+  row.append(head,hear,actions);
+  return row;
+}
+function fixStranger(s,actions){
+  const form=el("form","fix"), input=el("input"), keep=el("label","keep"), box=el("input");
+  input.value=s.text; input.maxLength=80; input.setAttribute("aria-label",t("Nouvelle écriture"));
+  box.type="checkbox"; box.checked=true; keep.append(box,t("Retenir pour la prochaine fois"));
+  const ok=button(s.places.length>1?t("Corriger les {n} passages",{n:s.places.length}):t("Corriger"),"primary"); ok.type="submit"; ok.onclick=null;
+  form.append(input);
+  for(const other of s.like) form.append(button(other,"link",()=>{ input.value=other; input.oninput(); input.focus() }));
+  form.append(keep,ok);
+  input.oninput=()=>ok.disabled=!input.value.trim() || input.value.trim()===s.text;
+  form.onsubmit=e=>{ e.preventDefault(); if(!ok.disabled) settleStrangers([s],t("{n} corrections appliquées",{n:s.places.length}),box.checked,input.value.trim()) };
+  input.oninput(); actions.replaceWith(form); input.focus(); input.select();
+}
+async function settleStrangers(list,message,learn=false,value=null){
+  if(busy) return;
+  const mine=visit, vocabulary=doc.vocabulary, places=list.flatMap(s=>s.places), changes={}, at=details.scrollTop;
+  if(value!=null) for(const p of places){
+    changes[p.first]=p.before+value+p.after;
+    for(let i=p.first+1;i<=p.last;i++) changes[i]="";
+  }
+  if(!await commit({ids:places.map(p=>p.first+"-"+p.last+"-ok"),changes,index:places[0].first},message)){ dialog.close(); return }
+  if(learn) try {
+    await api("/vocabularies/"+vocabulary+"/terms",{json:{op:"learn",term:value??list[0].text,heard:value!=null?list[0].text:null}});
+    await refresh();
+  } catch(e){ if(mine===visit) failed(e) }
+  if(mine!==visit || !dialog.open) return;
+  showStrangers(); details.scrollTop=at;
+  details.querySelector("button")?.focus({preventScroll:true});
+}
 function showBatch(all){
   openDialog(t("Les {n} occurrences",{n:all.length}));
   details.append(el("p","sub",t("Remplacer « {a} » par « {b} » ?",{a:all[0].heard,b:all[0].suggest})));
@@ -1123,7 +1188,7 @@ function stateOf(item){
   if(s==="error") return [t("En échec"),"error-state"];
   if(!["transcribed","analyzing","done"].includes(s)) return [stepName(s),"busy"];
   if(item.to_check) return [t("{n} à vérifier",{n:item.to_check}),"flag"];
-  return [item.decisions?t("Relu"):t("Prêt"),"sub"];
+  return [item.decisions?t("Doutes traités"):t("Prêt"),"sub"];
 }
 const stepName = s => t({queued:"En attente",uploading:"Reçu",transcribing:"Écriture du texte",aligning:"Calage sur le son",diarizing:"Séparation des voix"}[s]||s);
 function libraryList(list,mine){

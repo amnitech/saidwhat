@@ -11,7 +11,7 @@ import app.analyzer as analyzer
 import app.main as main_mod
 from app import brief, review, vocabulary, workspace
 from app.main import _load_jobs_from_disk, app, jobs
-from app.words import find_doubts
+from app.words import find_doubts, find_strangers
 from tests import phrases
 from tests.fakes import fake_transcriber
 from tests.test_regressions import client, settle, upload  # noqa: F401
@@ -411,3 +411,55 @@ def test_every_sentence_has_its_english():
 def test_the_screen_is_never_older_than_the_server(client):  # noqa: F811
     for path in ("/", "/static/app.js"):
         assert client.get(path).headers["cache-control"] == "no-cache"
+
+
+# --- names and unknown words ---
+
+def strangers(*sentences, skip=(), known=(), language="fr"):
+    words, breaks = [], set()
+    for s in sentences:
+        breaks.add(len(words))
+        words += s.split()
+    return find_strangers(words, breaks, set(skip), set(known), language)
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("On parle de Kwanta demain", ["Kwanta"]),
+    ("Bonjour. Hayet Bandou nous attend", ["Hayet Bandou"]),
+    ("on a mergé hier avec l'Urssaf", ["mergé", "Urssaf"]),
+    ("Peut-être que Marie et Pierre partent à Paris", []),
+    ("Repartent-ils ? Ressaisir la farine, est-ce utile", []),
+    ("Ouaiiis, euh, GPT4 et 15h30", []),
+])
+def test_only_unknown_words_and_names_are_asked_about(text, expected):
+    assert [e["text"] for e in strangers(text)] == expected
+
+
+def test_one_question_for_every_place_and_near_writings_together():
+    found = strangers("on parle de Kwanta, puis de Runbot", "Kwanta avance", "et Quanta aussi")
+    assert [(e["text"], len(e["places"]), e["like"]) for e in found] == [("Kwanta", 2, ["Quanta"]), ("Quanta", 1, ["Kwanta"]), ("Runbot", 1, [])]
+    assert found[0]["places"][0] == {"first": 3, "last": 3, "before": "", "after": ","}
+
+
+def test_a_name_never_crosses_a_sentence_and_known_words_are_silent():
+    assert [e["text"] for e in strangers("avec Hayet, Bandou et moi")] == ["Hayet", "Bandou"]
+    assert [e["text"] for e in strangers("avec Hayet", "Bandou parle")] == ["Hayet", "Bandou"]
+    assert strangers("avec Runbot", known=["runbot"]) == [] and strangers("avec Runbot", skip=[1]) == []
+
+
+def test_a_language_without_a_word_list_asks_nothing():
+    assert strangers("wir sprechen", language="xx") == []
+
+
+def test_confirming_settles_and_correcting_changes_every_place(demo):
+    [lea] = see(demo)["strangers"]
+    assert lea["text"] == "Léa" and len(lea["places"]) == 2
+    ids = [f"{p['first']}-{p['last']}-ok" for p in lea["places"]]
+    changes = {p["first"]: p["before"] + "Leïa" + p["after"] for p in lea["places"]}
+    for changed in (changes, {}):  # corrected, then simply confirmed
+        now = demo.post(f"{URL}/review", json={"rev": see(demo)["rev"], "op": "commit", "entry": {"ids": ids, "changes": changed}}).json()
+        assert now["strangers"] == []
+        back = demo.post(f"{URL}/review", json={"rev": now["rev"], "op": "undo"}).json()
+        assert len(back["strangers"]) == 1
+    demo.post(f"/api/vocabularies/{back['vocabulary']}/terms", json={"op": "learn", "term": "Léa"})
+    assert see(demo)["strangers"] == []
