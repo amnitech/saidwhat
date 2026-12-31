@@ -14,11 +14,12 @@ from datetime import datetime
 from pathlib import Path
 
 from app import vocabulary
-from app.words import find_doubts, plain, rarity, split_word
+from app.words import can_find_strangers, find_doubts, find_strangers, plain, rarity, split_word
 from app.vocabulary import write_json
 
 _locks: dict[str, threading.RLock] = {}
 _doubts_cache: dict[str, tuple] = {}
+_strangers_cache: dict[str, tuple] = {}
 _transcripts: dict[Path, tuple] = {}
 
 
@@ -33,6 +34,7 @@ def lock(job_id: str) -> threading.RLock:
 def forget(job_id: str) -> None:
     _locks.pop(job_id, None)
     _doubts_cache.pop(job_id, None)
+    _strangers_cache.pop(job_id, None)
 
 
 def spread(text: str, start: float, end: float) -> list[dict]:
@@ -148,6 +150,46 @@ def fingerprint(segments: list[dict], speakers: dict) -> str:
     return hashlib.sha1(text.encode()).hexdigest()[:16]
 
 
+def _flat(data: dict) -> tuple[list[str], set[int], list[tuple]]:
+    words, breaks, times = [], set(), []
+    for seg in data["segments"]:
+        breaks.add(len(words))
+        words += [w["w"] for w in seg["words"]]
+        times += [(w["s"], w["e"]) for w in seg["words"]]
+    return words, breaks, times
+
+
+def _settled(ids: set[str]) -> set[int]:
+    """A refused proposal is settled where it was made, not elsewhere."""
+    return {j for d in ids for j in range(int(d.split("-")[0]), int(d.split("-")[1]) + 1)}
+
+
+def looks_for_strangers(data: dict) -> bool:
+    """Whether an empty list means that nothing was found, or that nothing was looked for."""
+    return can_find_strangers(data.get("language") or "fr")
+
+
+def strangers(job_id: str, data: dict, state: dict) -> list[dict]:
+    """Names and unknown words nobody has confirmed yet. No vocabulary is needed:
+    this is what a new subject has to offer. A pending doubt already asks its question."""
+    waiting = doubts(job_id, data, state)
+    key = _doubts_cache[job_id][0]
+    cached = _strangers_cache.get(job_id)
+    if cached and cached[0] == key:
+        return cached[1]
+    vocab = vocabulary.load(vocabulary.known(state["vocabulary"]))
+    changes, _, ids = decided(state)
+    words, breaks, times = _flat(data)
+    asked = {j for d in waiting for j in range(d["first"], d["last"] + 1)}
+    known = {plain(split_word(w)[1]) for t in vocab["terms"] for w in t["term"].split()}
+    found = find_strangers(words, breaks, set(changes) | _settled(ids) | asked, known, data.get("language") or "fr")
+    for entry in found:
+        for p in entry["places"]:
+            p["start"], p["end"] = times[p["first"]][0], times[p["last"]][1]
+    _strangers_cache[job_id] = (key, found)
+    return found
+
+
 def doubts(job_id: str, data: dict, state: dict) -> list[dict]:
     """What is still to check. Computed, never stored: a term learnt a second
     ago already shows its other occurrences."""
@@ -157,14 +199,8 @@ def doubts(job_id: str, data: dict, state: dict) -> list[dict]:
     cached = _doubts_cache.get(job_id)
     if cached and cached[0] == key:
         return cached[1]
-    words, breaks, times = [], set(), []
-    for seg in data["segments"]:
-        breaks.add(len(words))
-        words += [w["w"] for w in seg["words"]]
-        times += [(w["s"], w["e"]) for w in seg["words"]]
-    # A refused proposal is settled where it was made, not elsewhere.
-    settled = {j for d in ids for j in range(int(d.split("-")[0]), int(d.split("-")[1]) + 1)}
-    found = find_doubts(words, breaks, vocab["terms"], set(changes) | settled)
+    words, breaks, times = _flat(data)
+    found = find_doubts(words, breaks, vocab["terms"], set(changes) | _settled(ids))
     counts = {t["term"]: len(t["heard"]) for t in vocab["terms"]}
     for d in found:
         d["start"], d["end"] = times[d["first"]][0], times[d["last"]][1]

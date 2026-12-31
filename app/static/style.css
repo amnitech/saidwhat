@@ -152,6 +152,14 @@ dialog::backdrop{background:rgb(20 20 20 / .34)}
 #details .actions button{min-height:44px;padding-inline:16px}
 .option{width:100%;padding:12px 0;text-align:left;justify-content:start;gap:16px;font-size:16px;min-height:50px;border-top:1px solid var(--rule)}
 .option>i:last-child{margin-left:auto}
+.stranger{border-top:1px solid var(--rule);padding:14px 0}
+.stranger h3{display:flex;align-items:baseline;gap:12px;margin:0;font-size:19px;overflow-wrap:anywhere}
+.stranger h3 .sub{font-size:14px;font-weight:400;margin:0;flex:none}
+dialog .stranger .evidence{border:0;padding-block:6px}
+.fix{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin-top:8px}
+.fix input:not([type]){flex:1 1 100%;min-width:0;margin:0}
+.fix .keep{display:flex;align-items:center;gap:8px;font-size:15px;min-height:44px}
+.fix .primary{margin-left:auto}
 dialog .evidence{font-size:16px;border-top:1px solid var(--rule);padding-block:15px;grid-template-columns:85px 1fr}
 input:not([type=range]){background:var(--paper);border:1px solid var(--muted);width:100%;font-size:19px;padding:12px}
 .full{margin-top:18px;width:100%}

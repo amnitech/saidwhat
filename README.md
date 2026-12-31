@@ -16,6 +16,7 @@ Record a call from your browser, or drop in a recording. saidwhat writes the tex
 <sub>The real interface, on the fictional example it ships with: click <b>Open the fictional example</b>, no GPU and no key needed.</sub>
 
 - **It knows the names it gets wrong.** Speech models write "le vélo" for the company Levéo, every time. Teach a name once: saidwhat finds the other places by spelling and by sound, you listen, and accept them one by one or all together.
+- **It asks about the words it does not know.** At the first opening, names and words no dictionary holds are listed once each: listen, confirm or correct, and the answer applies to the whole recording. No second model involved.
 - **Nothing changes behind your back.** What the machine heard is kept as is. Your corrections are a separate list, visible in the text, and all of them can be undone.
 - **The report has evidence.** Summary, decisions, actions, open questions: each line cites its sentences, a second pass checks them, and what does not hold is set apart. Ask your own questions the same way.
 - **The sound stays with you**, and so does the text unless you say otherwise. Transcription runs on your GPU with [WhisperX](https://github.com/m-bain/whisperX) and [pyannote](https://huggingface.co/pyannote/speaker-diarization-community-1). See [100 % local](#100--local).
@@ -195,7 +196,7 @@ DESIGN.md       first design document (French, partly superseded)
 
 - The Docker setup has been validated against the Compose spec but not yet smoke-tested end-to-end on a fresh GPU host. Please open an issue if `docker compose up` doesn't work for you.
 - Transcription languages are limited to French and English (plus auto-detect) in the UI, although Whisper supports many more.
-- Names are matched against your vocabulary, not guessed: a name nobody taught it is not flagged. The sound rules are made for French first.
+- **A wrong word that is an everyday one goes unnoticed**, unless the right one is in your vocabulary. A misunderstood sentence is never flagged. The sound rules are made for French first.
 - The sound rules and the reports have been tried on short conversations. Long ones are read in several parts.
 - Server logs are partly in French.
 

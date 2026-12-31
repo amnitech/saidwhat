@@ -108,6 +108,7 @@ def view(job: Job, whole: bool = False) -> dict:
         "id": job.id, "rev": state["rev"], "title": title_of(job, state, segments), "title_by": state["title_by"],
         "speakers": job.speakers, "warnings": job.warnings, "vocabulary": vocabulary.known(state["vocabulary"]),
         "entries": state["entries"], "redo": len(state["redo"]), "doubts": review.doubts(job.id, data, state),
+        "strangers": review.strangers(job.id, data, state), "strangers_sought": review.looks_for_strangers(data),
         "report": report, "report_job": _reports.get(job.id),
         "questions": (_read_json(folder_of(job.id) / "questions.json") or {}).get("items", []),
     }
